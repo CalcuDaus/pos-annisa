@@ -1,0 +1,390 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { 
+    Barcode, 
+    Search, 
+    Trash2, 
+    Plus, 
+    Minus, 
+    CreditCard, 
+    RotateCcw, 
+    Sparkles,
+    UserCheck,
+    Check
+  } from "lucide-svelte";
+  import { api } from "$lib/api";
+  import { cart } from "$lib/stores/cart.svelte";
+  import ReceiptModal from "$lib/components/ReceiptModal.svelte";
+  import { alertSuccess, alertError, alertWarning } from "$lib/swal";
+
+  let barcodeInput = $state("");
+  let searchQuery = $state("");
+  let products = $state<any[]>([]);
+  let accounts = $state<any[]>([]);
+  let selectedAccountId = $state<number>(1);
+  let selectedPaymentMethod = $state<"Tunai" | "QRIS">("Tunai");
+
+  let showPayModal = $state(false);
+  let showReceiptModal = $state(false);
+  let lastInvoiceData = $state<any>(null);
+
+  let cashTender = $state(0);
+  let isSubmitting = $state(false);
+
+  let barcodeRef: HTMLInputElement;
+
+  function formatRp(val: number) {
+    return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
+  }
+
+  async function loadInitialData() {
+    try {
+      const [pRes, aRes] = await Promise.all([
+        api.api.v1.products.get(),
+        api.api.v1.accounts.get(),
+      ]);
+      if (pRes.data?.success && pRes.data.data) {
+        products = pRes.data.data;
+      }
+      if (aRes.data?.success && aRes.data.data) {
+        accounts = aRes.data.data;
+        if (accounts.length > 0) selectedAccountId = accounts[0].id;
+      }
+    } catch (e) {
+      console.error("Failed to load products/accounts:", e);
+    }
+  }
+
+  async function handleBarcodeSubmit(e: Event) {
+    e.preventDefault();
+    const code = barcodeInput.trim();
+    if (!code) return;
+
+    // Search locally first
+    const localMatch = products.find((p) => p.barcode === code || p.product_code === code);
+    if (localMatch) {
+      cart.addItem(localMatch);
+      barcodeInput = "";
+      return;
+    }
+
+    // Lookup to API
+    try {
+      const res = await api.api.v1.products.lookup.get({ query: { barcode: code } });
+      if (res.data?.success && res.data.data) {
+        cart.addItem(res.data.data);
+        barcodeInput = "";
+      } else {
+        alertWarning("Produk Tidak Ditemukan", "Barcode / SKU " + code + " tidak terdaftar.");
+      }
+    } catch (err) {
+      alertError("Gagal Scan", "Terjadi kesalahan saat memproses barcode.");
+    }
+  }
+
+  function openCheckout() {
+    if (cart.items.length === 0) {
+      alertWarning("Keranjang Kosong", "Silakan tambahkan produk terlebih dahulu.");
+      return;
+    }
+    cashTender = cart.total;
+    showPayModal = true;
+  }
+
+  async function processPayment() {
+    if (cashTender < cart.total) {
+      alertWarning("Pembayaran Kurang", "Nominal uang yang diterima kurang dari total belanja.");
+      return;
+    }
+
+    isSubmitting = true;
+    try {
+      const payload = {
+        accountId: selectedAccountId,
+        paymentMethod: selectedPaymentMethod,
+        payment: Number(cashTender),
+        items: cart.items.map((i) => ({ productId: i.id, quantity: i.quantity })),
+      };
+
+      const res = await api.api.v1.pos.checkout.post(payload);
+      if (res.data?.success && res.data.data) {
+        lastInvoiceData = {
+          invoice: res.data.data.invoice,
+          total: res.data.data.total,
+          payment: res.data.data.payment,
+          change: res.data.data.change,
+          paymentMethod: selectedPaymentMethod,
+          items: [...cart.items],
+        };
+        cart.clear();
+        showPayModal = false;
+        showReceiptModal = true;
+      } else {
+        alertError("Gagal Checkout", res.data?.error?.message || "Kesalahan server");
+      }
+    } catch (e: any) {
+      alertError("Terjadi Kesalahan", e.message);
+    } finally {
+      isSubmitting = false;
+      setTimeout(() => barcodeRef?.focus(), 300);
+    }
+  }
+
+  // Keyboard Shortcuts (Space for Checkout, F2 for Search)
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    if (e.key === " " && !showPayModal && !showReceiptModal && (document.activeElement?.tagName !== "INPUT")) {
+      e.preventDefault();
+      openCheckout();
+    } else if (e.key === "Escape") {
+      showPayModal = false;
+      showReceiptModal = false;
+      barcodeRef?.focus();
+    }
+  }
+
+  onMount(() => {
+    loadInitialData();
+    barcodeRef?.focus();
+    window.addEventListener("keydown", handleGlobalKeydown);
+    return () => window.removeEventListener("keydown", handleGlobalKeydown);
+  });
+
+  let filteredProducts = $derived(
+    products.filter((p) => 
+      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.barcode.toLowerCase().includes(searchQuery.toLowerCase())
+    )
+  );
+</script>
+
+<div style="display: grid; grid-template-columns: 1fr 380px; gap: 1.25rem; height: calc(100vh - var(--navbar-height) - 3rem);">
+  <!-- Left Side: Catalog & Search -->
+  <div style="display: flex; flex-direction: column; gap: 1rem; min-height: 0;">
+    <!-- Scanner Bar -->
+    <div class="card" style="padding: 0.85rem 1.25rem;">
+      <form onsubmit={handleBarcodeSubmit} style="display: flex; gap: 0.75rem; align-items: center;">
+        <div style="position: relative; flex: 1;">
+          <input 
+            bind:this={barcodeRef}
+            bind:value={barcodeInput}
+            class="input input-lg font-mono" 
+            placeholder="Scan Barcode fisik atau ketik SKU lalu tekan ENTER..." 
+            autocomplete="off"
+          />
+          <Barcode size={22} class="text-primary" style="position: absolute; right: 14px; top: 14px;" />
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">
+          <Plus size={18} /> Tambah
+        </button>
+      </form>
+    </div>
+
+    <!-- Product Search & Grid -->
+    <div class="card" style="flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 1rem;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+        <div style="position: relative; width: 300px;">
+          <input 
+            bind:value={searchQuery}
+            class="input text-sm" 
+            placeholder="Cari nama barang manual..." 
+          />
+          <Search size={16} class="text-muted" style="position: absolute; right: 10px; top: 10px;" />
+        </div>
+        <span class="text-xs text-muted">Ditemukan: {filteredProducts.length} produk</span>
+      </div>
+
+      <div style="overflow-y: auto; flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem; align-content: start;">
+        {#each filteredProducts as p}
+          <button 
+            type="button"
+            class="card product-card-tactile" 
+            style="padding: 0.85rem; text-align: left; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 0.5rem;"
+            onclick={() => cart.addItem(p)}
+          >
+            <div>
+              <div class="badge badge-primary text-xs" style="margin-bottom: 0.25rem;">{p.category?.name || 'Umum'}</div>
+              <h4 style="font-size: 0.9rem; line-height: 1.3; font-weight: 700; color: var(--text-main);">{p.name}</h4>
+              <p class="font-mono text-xs text-muted">{p.barcode}</p>
+            </div>
+            <div style="display: flex; justify-content: space-between; align-items: flex-end; border-top: 1px solid var(--border-subtle); padding-top: 0.4rem;">
+              <span class="font-mono font-bold text-success" style="font-size: 1rem;">{formatRp(p.price)}</span>
+              <span class="badge {p.stock <= 5 ? 'badge-danger' : 'badge-primary'}">Stok: {p.stock}</span>
+            </div>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+
+  <!-- Right Side: Cashier Cart -->
+  <div class="card" style="display: flex; flex-direction: column; padding: 1.25rem; min-height: 0;">
+    <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-subtle); padding-bottom: 0.75rem;">
+      <h3 style="font-size: 1.15rem; font-weight: 800;">Keranjang Kasir</h3>
+      <span class="badge badge-primary">{cart.totalCount} Item</span>
+    </div>
+
+    <!-- Cart Item List -->
+    <div style="flex: 1; overflow-y: auto; padding: 0.75rem 0; display: flex; flex-direction: column; gap: 0.6rem;">
+      {#if cart.items.length === 0}
+        <div style="text-align: center; color: var(--text-muted); margin-top: 4rem;">
+          <p style="font-size: 0.9rem;">Keranjang masih kosong.</p>
+          <p style="font-size: 0.75rem;">Silakan scan barcode atau klik produk di katalog.</p>
+        </div>
+      {:else}
+        {#each cart.items as item}
+          <div style="background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 0.65rem 0.85rem;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.35rem;">
+              <strong style="font-size: 0.85rem; color: var(--text-main); line-height: 1.2;">{item.name}</strong>
+              <button 
+                type="button"
+                style="background: none; border: none; color: var(--danger); cursor: pointer;"
+                onclick={() => cart.removeItem(item.id)}
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; align-items: center; gap: 0.35rem;">
+                <button 
+                  type="button"
+                  class="btn btn-outline btn-sm" 
+                  style="padding: 0.15rem 0.45rem;"
+                  onclick={() => cart.updateQuantity(item.id, item.quantity - 1)}
+                >-</button>
+                <span class="font-mono text-sm font-bold" style="width: 28px; text-align: center;">{item.quantity}</span>
+                <button 
+                  type="button"
+                  class="btn btn-outline btn-sm" 
+                  style="padding: 0.15rem 0.45rem;"
+                  onclick={() => cart.updateQuantity(item.id, item.quantity + 1)}
+                >+</button>
+              </div>
+              <span class="font-mono font-bold" style="font-size: 0.95rem;">{formatRp(item.subtotal)}</span>
+            </div>
+          </div>
+        {/each}
+      {/if}
+    </div>
+
+    <!-- Total Summary & Checkout Button -->
+    <div style="border-top: 1px solid var(--border-subtle); padding-top: 1rem; display: flex; flex-direction: column; gap: 0.75rem;">
+      <div style="display: flex; justify-content: space-between; align-items: baseline;">
+        <span class="text-sm text-muted">Estimasi Laba Kotor:</span>
+        <span class="font-mono text-xs text-success font-semibold">+{formatRp(cart.totalProfit)}</span>
+      </div>
+      <div style="display: flex; justify-content: space-between; align-items: baseline;">
+        <span class="font-bold text-lg">Total Bayar:</span>
+        <span class="font-mono font-extrabold text-2xl text-primary">{formatRp(cart.total)}</span>
+      </div>
+
+      <div style="display: flex; gap: 0.5rem;">
+        <button 
+          class="btn btn-outline" 
+          style="flex: 1;" 
+          onclick={() => cart.clear()}
+          disabled={cart.items.length === 0}
+        >
+          <RotateCcw size={16} /> Reset
+        </button>
+        <button 
+          class="btn btn-success btn-lg" 
+          style="flex: 2; font-size: 1.05rem;"
+          onclick={openCheckout}
+          disabled={cart.items.length === 0}
+        >
+          <CreditCard size={18} /> BAYAR (SPACE)
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal Pembayaran Kasir -->
+{#if showPayModal}
+  <div class="modal-backdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 style="font-size: 1.2rem; font-weight: 800;">Konfirmasi Pembayaran Kasir</h3>
+        <button class="btn btn-outline btn-sm" onclick={() => showPayModal = false}>✕</button>
+      </div>
+
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 1rem;">
+        <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: var(--radius-md); padding: 0.85rem 1.25rem; display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-size: 0.9rem; color: var(--text-muted);">TOTAL BELANJA:</span>
+          <strong class="font-mono text-2xl text-primary">{formatRp(cart.total)}</strong>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Metode Pembayaran</label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+            <button 
+              type="button" 
+              class="btn {selectedPaymentMethod === 'Tunai' ? 'btn-primary' : 'btn-outline'}"
+              onclick={() => selectedPaymentMethod = 'Tunai'}
+            >
+              Uang Tunai
+            </button>
+            <button 
+              type="button" 
+              class="btn {selectedPaymentMethod === 'QRIS' ? 'btn-primary' : 'btn-outline'}"
+              onclick={() => selectedPaymentMethod = 'QRIS'}
+            >
+              QRIS / Transfer
+            </button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Rekening Kas Penampung</label>
+          <select bind:value={selectedAccountId} class="select">
+            {#each accounts as acc}
+              <option value={acc.id}>{acc.account_name} (Saldo: {formatRp(acc.balance)})</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Nominal Uang Diterima (Rp)</label>
+          <input 
+            type="number" 
+            bind:value={cashTender} 
+            class="input input-lg font-mono" 
+            style="font-size: 1.4rem;" 
+          />
+        </div>
+
+        <!-- Quick Cash Tender Buttons -->
+        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem;">
+          <button type="button" class="btn btn-outline btn-sm font-mono" onclick={() => cashTender = cart.total}>Uang Pas</button>
+          <button type="button" class="btn btn-outline btn-sm font-mono" onclick={() => cashTender = 50000}>50.000</button>
+          <button type="button" class="btn btn-outline btn-sm font-mono" onclick={() => cashTender = 100000}>100.000</button>
+          <button type="button" class="btn btn-outline btn-sm font-mono" onclick={() => cashTender = 200000}>200.000</button>
+        </div>
+
+        <!-- Change Amount Display -->
+        <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: var(--radius-md); padding: 0.85rem 1.25rem; display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-size: 0.9rem; color: var(--text-muted);">KEMBALIAN:</span>
+          <strong class="font-mono text-2xl text-success">{formatRp(Math.max(0, cashTender - cart.total))}</strong>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-outline" onclick={() => showPayModal = false}>Batal</button>
+        <button 
+          class="btn btn-success btn-lg" 
+          onclick={processPayment} 
+          disabled={isSubmitting || cashTender < cart.total}
+        >
+          {isSubmitting ? 'Memproses...' : 'Selesaikan Transaksi & Cetak'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Thermal Receipt Modal -->
+<ReceiptModal 
+  show={showReceiptModal} 
+  invoiceData={lastInvoiceData} 
+  onClose={() => showReceiptModal = false} 
+/>
