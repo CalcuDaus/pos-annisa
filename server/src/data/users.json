@@ -17,13 +17,13 @@
     "name": "Arian Praja",
     "email": "praja@gmail.com",
     "username": "Praja",
-    "password": "password",
+    "password": "12345",
     "role": "admin",
     "branch_id": "cabang-1",
     "branch_name": "Annisa Ponsel",
     "avatar_url": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=150",
     "created_at": "2026-10-24T00:00:00.000Z",
-    "updated_at": "2026-11-01T07:16:18.029Z"
+    "updated_at": "2026-11-01T09:20:53.071Z"
   },
   {
     "id": "usr-kasir-1",

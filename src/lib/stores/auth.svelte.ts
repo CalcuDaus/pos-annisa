@@ -1,6 +1,6 @@
 import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
-import { api } from "$lib/api";
+import { api, API_URL } from "$lib/api";
 import { alertSuccess, alertError } from "$lib/swal";
 
 export interface User {
@@ -93,11 +93,39 @@ class AuthStore {
         goto("/");
         return true;
       } else {
-        alertError("Login Gagal", res.data?.error?.message || "Kredensial tidak valid");
+        // Cek jika error berasal dari masalah jaringan / koneksi ke backend
+        if (res.error) {
+          const errVal = (res.error as any)?.value;
+          const serverMsg = errVal?.error?.message || errVal?.message || (res.error as any)?.message;
+          const isConnectionError = 
+            !serverMsg || 
+            String(serverMsg).toLowerCase().includes("failed to fetch") || 
+            String(serverMsg).toLowerCase().includes("networkerror") ||
+            (res.error as any)?.status === 0;
+
+          if (isConnectionError) {
+            alertError(
+              "Gagal Terhubung ke Backend",
+              `Tidak dapat menjangkau server API di (${API_URL}). Pastikan server backend sedang aktif dan konfigurasi VITE_PUBLIC_API_URL sudah sesuai.`
+            );
+            return false;
+          }
+          alertError("Login Gagal", serverMsg);
+          return false;
+        }
+
+        alertError("Login Gagal", res.data?.error?.message || "Email / Username atau password salah!");
         return false;
       }
     } catch (e: any) {
-      alertError("Terjadi Kesalahan", e.message || "Gagal menghubungi server");
+      if (String(e?.message).toLowerCase().includes("fetch") || String(e?.message).toLowerCase().includes("network")) {
+        alertError(
+          "Koneksi Gagal",
+          `Tidak dapat menghubungi server backend di (${API_URL}). Pastikan server backend sedang berjalan!`
+        );
+      } else {
+        alertError("Terjadi Kesalahan", e.message || "Gagal menghubungi server");
+      }
       return false;
     }
   }
@@ -120,11 +148,18 @@ class AuthStore {
         goto("/");
         return true;
       } else {
+        if (res.error) {
+          alertError(
+            "Gagal Terhubung ke Backend",
+            `Tidak dapat menghubungi server API di (${API_URL}). Pastikan server backend sedang aktif.`
+          );
+          return false;
+        }
         alertError("Quick Login Gagal", "Pengguna tidak ditemukan");
         return false;
       }
     } catch (e: any) {
-      alertError("Terjadi Kesalahan", e.message);
+      alertError("Terjadi Kesalahan", e.message || "Gagal menghubungi server");
       return false;
     }
   }

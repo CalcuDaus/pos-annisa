@@ -1,15 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { 
-    Landmark, 
-    Plus, 
-    Search, 
-    Edit, 
-    Trash2, 
-    ArrowLeftRight, 
-    History, 
-    Wallet, 
-    CheckCircle2, 
+  import {
+    Landmark,
+    Plus,
+    Search,
+    Edit,
+    Trash2,
+    ArrowLeftRight,
+    History,
+    Wallet,
+    CheckCircle2,
     Building2,
     Coins,
     CreditCard,
@@ -23,13 +23,22 @@
     Zap,
     ArrowRight,
     Store,
-    Globe
+    Globe,
   } from "lucide-svelte";
-  import { api } from "$lib/api";
+  import { api, API_URL } from "$lib/api";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
-  import { alertSuccess, alertError, alertWarning, confirmDialog } from "$lib/swal";
-  import { optimizeImageToWebP, formatBytes, type ImageOptimizationResult } from "$lib/utils/imageOptimizer";
+  import {
+    alertSuccess,
+    alertError,
+    alertWarning,
+    confirmDialog,
+  } from "$lib/swal";
+  import {
+    optimizeImageToWebP,
+    formatBytes,
+    type ImageOptimizationResult,
+  } from "$lib/utils/imageOptimizer";
 
   let accounts = $state<any[]>([]);
   let loading = $state(true);
@@ -71,44 +80,120 @@
 
   // Preset Bank & Wallet Logos for 1-click selection
   const PRESET_LOGOS = [
-    { name: "Kas Tunai", url: "https://cdn-icons-png.flaticon.com/512/2488/2488749.png", label: "Laci Kas" },
-    { name: "SeaBank", url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/SeaBank_Logo.png", label: "SeaBank" },
-    { name: "BCA", url: "https://upload.wikimedia.org/wikipedia/commons/5/5c/Bank_Central_Asia.svg", label: "BCA" },
-    { name: "BRI", url: "https://upload.wikimedia.org/wikipedia/commons/6/68/BANK_BRI_logo.svg", label: "BRI" },
-    { name: "Mandiri", url: "https://upload.wikimedia.org/wikipedia/commons/a/ad/Bank_Mandiri_logo_2016.svg", label: "Mandiri" },
-    { name: "BNI", url: "https://upload.wikimedia.org/wikipedia/id/5/55/BNI_logo.svg", label: "BNI" },
-    { name: "DANA", url: "https://upload.wikimedia.org/wikipedia/commons/7/72/Logo_dana_blue.svg", label: "DANA" },
-    { name: "GoPay", url: "https://upload.wikimedia.org/wikipedia/commons/8/86/Gopay_logo.svg", label: "GoPay" },
-    { name: "OVO", url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/Logo_ovo_purple.svg", label: "OVO" },
+    {
+      name: "Kas Tunai",
+      url: "https://cdn-icons-png.flaticon.com/512/2488/2488749.png",
+      label: "Laci Kas",
+    },
+    {
+      name: "SeaBank",
+      url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/SeaBank_Logo.png",
+      label: "SeaBank",
+    },
+    {
+      name: "BCA",
+      url: "https://upload.wikimedia.org/wikipedia/commons/5/5c/Bank_Central_Asia.svg",
+      label: "BCA",
+    },
+    {
+      name: "BRI",
+      url: "https://upload.wikimedia.org/wikipedia/commons/6/68/BANK_BRI_logo.svg",
+      label: "BRI",
+    },
+    {
+      name: "Mandiri",
+      url: "https://upload.wikimedia.org/wikipedia/commons/a/ad/Bank_Mandiri_logo_2016.svg",
+      label: "Mandiri",
+    },
+    {
+      name: "BNI",
+      url: "https://upload.wikimedia.org/wikipedia/id/5/55/BNI_logo.svg",
+      label: "BNI",
+    },
+    {
+      name: "DANA",
+      url: "https://upload.wikimedia.org/wikipedia/commons/7/72/Logo_dana_blue.svg",
+      label: "DANA",
+    },
+    {
+      name: "GoPay",
+      url: "https://upload.wikimedia.org/wikipedia/commons/8/86/Gopay_logo.svg",
+      label: "GoPay",
+    },
+    {
+      name: "OVO",
+      url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/Logo_ovo_purple.svg",
+      label: "OVO",
+    },
   ];
 
   function formatRp(val: number) {
-    return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
+    return new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency: "IDR",
+      maximumFractionDigits: 0,
+    }).format(val);
   }
 
-  function getAccountType(name: string): { label: string; color: string; icon: any } {
+  function getAccountType(name: string): {
+    label: string;
+    color: string;
+    icon: any;
+  } {
     const lower = name.toLowerCase();
-    if (lower.includes("kas") || lower.includes("tunai") || lower.includes("laci")) {
+    if (
+      lower.includes("kas") ||
+      lower.includes("tunai") ||
+      lower.includes("laci")
+    ) {
       return { label: "Kas Tunai", color: "var(--palette-coral)", icon: Coins };
     }
-    if (lower.includes("dana") || lower.includes("gopay") || lower.includes("ovo") || lower.includes("shopeepay")) {
+    if (
+      lower.includes("dana") ||
+      lower.includes("gopay") ||
+      lower.includes("ovo") ||
+      lower.includes("shopeepay")
+    ) {
       return { label: "E-Wallet", color: "var(--palette-peach)", icon: Wallet };
     }
-    if (lower.includes("seabank") || lower.includes("jago") || lower.includes("neo") || lower.includes("blu")) {
-      return { label: "Bank Digital", color: "var(--palette-apricot)", icon: CreditCard };
+    if (
+      lower.includes("seabank") ||
+      lower.includes("jago") ||
+      lower.includes("neo") ||
+      lower.includes("blu")
+    ) {
+      return {
+        label: "Bank Digital",
+        color: "var(--palette-apricot)",
+        icon: CreditCard,
+      };
     }
-    return { label: "Bank Konvensional", color: "var(--palette-rust)", icon: Building2 };
+    return {
+      label: "Bank Konvensional",
+      color: "var(--palette-rust)",
+      icon: Building2,
+    };
   }
 
   async function processFileAndOptimize(file: File, isEdit: boolean) {
-    if (!file.type.startsWith("image/") && !file.name.match(/\.(png|jpe?g|webp|gif|svg|bmp|avif)$/i)) {
-      alertWarning("Format Tidak Didukung", "Pastikan file berupa gambar (PNG, JPG, SVG, WebP, dll)");
+    if (
+      !file.type.startsWith("image/") &&
+      !file.name.match(/\.(png|jpe?g|webp|gif|svg|bmp|avif)$/i)
+    ) {
+      alertWarning(
+        "Format Tidak Didukung",
+        "Pastikan file berupa gambar (PNG, JPG, SVG, WebP, dll)",
+      );
       return;
     }
 
     try {
       isOptimizingImage = true;
-      const res = await optimizeImageToWebP(file, { maxWidth: 512, maxHeight: 512, quality: 0.85 });
+      const res = await optimizeImageToWebP(file, {
+        maxWidth: 512,
+        maxHeight: 512,
+        quality: 0.85,
+      });
       if (isEdit) {
         editImageUrl = res.dataUrl;
         editImageStats = res;
@@ -118,7 +203,10 @@
       }
     } catch (err: any) {
       console.error("Gagal optimasi gambar rekening:", err);
-      alertWarning("Gagal Optimasi Gambar", err?.message || "Gagal mengonversi gambar ke WebP.");
+      alertWarning(
+        "Gagal Optimasi Gambar",
+        err?.message || "Gagal mengonversi gambar ke WebP.",
+      );
     } finally {
       isOptimizingImage = false;
     }
@@ -146,7 +234,11 @@
 
     try {
       isOptimizingImage = true;
-      const res = await optimizeImageToWebP(currentUrl, { maxWidth: 512, maxHeight: 512, quality: 0.85 });
+      const res = await optimizeImageToWebP(currentUrl, {
+        maxWidth: 512,
+        maxHeight: 512,
+        quality: 0.85,
+      });
       if (isEdit) {
         editImageUrl = res.dataUrl;
         editImageStats = res;
@@ -154,9 +246,15 @@
         newImageUrl = res.dataUrl;
         newImageStats = res;
       }
-      alertSuccess("Terkonversi ke WebP!", `Gambar berhasil dioptimalkan (-${res.savedPercentage}% lebih hemat).`);
+      alertSuccess(
+        "Terkonversi ke WebP!",
+        `Gambar berhasil dioptimalkan (-${res.savedPercentage}% lebih hemat).`,
+      );
     } catch (e: any) {
-      alertWarning("CORS / Proteksi Server", "Browser membatasi pengambilan gambar URL karena CORS. Silakan unduh gambar dan upload langsung.");
+      alertWarning(
+        "CORS / Proteksi Server",
+        "Browser membatasi pengambilan gambar URL karena CORS. Silakan unduh gambar dan upload langsung.",
+      );
     } finally {
       isOptimizingImage = false;
     }
@@ -172,11 +270,45 @@
     } catch (e) {
       console.error("Gagal memuat akun:", e);
       accounts = [
-        { id: 1, account_name: "Kas Tunai (Laci Kasir)", balance: 1500000, is_active: true, image_url: "https://cdn-icons-png.flaticon.com/512/2488/2488749.png" },
-        { id: 2, account_name: "SeaBank Operasional", balance: 5000000, is_active: true, image_url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/SeaBank_Logo.png" },
-        { id: 3, account_name: "BCA Rekening Utama", balance: 7500000, is_active: true, image_url: "https://upload.wikimedia.org/wikipedia/commons/5/5c/Bank_Central_Asia.svg" },
-        { id: 4, account_name: "DANA Kasir", balance: 2000000, is_active: true, image_url: "https://upload.wikimedia.org/wikipedia/commons/7/72/Logo_dana_blue.svg" },
-        { id: 5, account_name: "BRI Link / Agen", balance: 3500000, is_active: true, image_url: "https://upload.wikimedia.org/wikipedia/commons/6/68/BANK_BRI_logo.svg" },
+        {
+          id: 1,
+          account_name: "Kas Tunai (Laci Kasir)",
+          balance: 1500000,
+          is_active: true,
+          image_url: "https://cdn-icons-png.flaticon.com/512/2488/2488749.png",
+        },
+        {
+          id: 2,
+          account_name: "SeaBank Operasional",
+          balance: 5000000,
+          is_active: true,
+          image_url:
+            "https://upload.wikimedia.org/wikipedia/commons/e/eb/SeaBank_Logo.png",
+        },
+        {
+          id: 3,
+          account_name: "BCA Rekening Utama",
+          balance: 7500000,
+          is_active: true,
+          image_url:
+            "https://upload.wikimedia.org/wikipedia/commons/5/5c/Bank_Central_Asia.svg",
+        },
+        {
+          id: 4,
+          account_name: "DANA Kasir",
+          balance: 2000000,
+          is_active: true,
+          image_url:
+            "https://upload.wikimedia.org/wikipedia/commons/7/72/Logo_dana_blue.svg",
+        },
+        {
+          id: 5,
+          account_name: "BRI Link / Agen",
+          balance: 3500000,
+          is_active: true,
+          image_url:
+            "https://upload.wikimedia.org/wikipedia/commons/6/68/BANK_BRI_logo.svg",
+        },
       ];
     } finally {
       loading = false;
@@ -201,7 +333,10 @@
       });
 
       if (res.data?.success) {
-        alertSuccess("Berhasil Didaftarkan!", "Rekening baru berhasil disimpan ke sistem.");
+        alertSuccess(
+          "Berhasil Didaftarkan!",
+          "Rekening baru berhasil disimpan ke sistem.",
+        );
         newAccountName = "";
         newInitialBalance = 0;
         newImageUrl = "";
@@ -210,7 +345,12 @@
         showAddModal = false;
         await loadAccounts();
       } else {
-        const msg = res.data?.error?.message || (res as any).error?.value?.error?.message || (res as any).error?.value?.message || (res as any).error?.message || "Kesalahan server";
+        const msg =
+          res.data?.error?.message ||
+          (res as any).error?.value?.error?.message ||
+          (res as any).error?.value?.message ||
+          (res as any).error?.message ||
+          "Kesalahan server";
         alertError("Gagal Menambahkan Rekening", msg);
       }
     } catch (err: any) {
@@ -244,11 +384,19 @@
       });
 
       if (res.data?.success) {
-        alertSuccess("Berhasil Diperbarui!", "Data rekening berhasil diperbarui.");
+        alertSuccess(
+          "Berhasil Diperbarui!",
+          "Data rekening berhasil diperbarui.",
+        );
         showEditModal = false;
         await loadAccounts();
       } else {
-        const msg = res.data?.error?.message || (res as any).error?.value?.error?.message || (res as any).error?.value?.message || (res as any).error?.message || "Kesalahan server";
+        const msg =
+          res.data?.error?.message ||
+          (res as any).error?.value?.error?.message ||
+          (res as any).error?.value?.message ||
+          (res as any).error?.message ||
+          "Kesalahan server";
         alertError("Gagal Memperbarui", msg);
       }
     } catch (err: any) {
@@ -263,17 +411,25 @@
       title: "Hapus / Nonaktifkan Rekening?",
       text: `Apakah Anda yakin ingin menghapus atau menonaktifkan rekening "${acc.account_name}"?`,
       isDanger: true,
-      confirmText: "Ya, Proses"
+      confirmText: "Ya, Proses",
     });
     if (!confirmed) return;
 
     try {
       const res = await api.api.v1.accounts({ id: acc.id }).delete();
       if (res.data?.success) {
-        alertSuccess("Berhasil!", res.data.message || "Rekening berhasil diproses.");
+        alertSuccess(
+          "Berhasil!",
+          res.data.message || "Rekening berhasil diproses.",
+        );
         await loadAccounts();
       } else {
-        const msg = res.data?.error?.message || (res as any).error?.value?.error?.message || (res as any).error?.value?.message || (res as any).error?.message || "Kesalahan server";
+        const msg =
+          res.data?.error?.message ||
+          (res as any).error?.value?.error?.message ||
+          (res as any).error?.value?.message ||
+          (res as any).error?.message ||
+          "Kesalahan server";
         alertError("Gagal Menghapus", msg);
       }
     } catch (err: any) {
@@ -283,7 +439,10 @@
 
   async function handleForceDeleteAccount(acc: any) {
     if (!auth.isOwner) {
-      alertError("Akses Ditolak", "Fitur Hapus Paksa ini khusus untuk pengguna dengan peran Owner.");
+      alertError(
+        "Akses Ditolak",
+        "Fitur Hapus Paksa ini khusus untuk pengguna dengan peran Owner.",
+      );
       return;
     }
 
@@ -291,12 +450,12 @@
       title: "⚠️ HAPUS PAKSA REKENING?",
       text: `PERINGATAN KHUSUS OWNER: Rekening "${acc.account_name}" beserta SELURUH riwayat mutasinya akan DIHAPUS PERMANEN dari database Supabase. Semua jejak mutasi akun ini akan hilang dan tidak dapat dipulihkan! Lanjutkan?`,
       isDanger: true,
-      confirmText: "Ya, Hapus Paksa & Semua Mutasi"
+      confirmText: "Ya, Hapus Paksa & Semua Mutasi",
     });
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/accounts/${acc.id}?force=true&role=owner`, {
+      const res = await fetch(`${API_URL}/api/v1/accounts/${acc.id}?force=true&role=owner`, {
         method: "DELETE",
         headers: {
           "x-user-role": "owner"
@@ -304,11 +463,18 @@
       });
       const data = await res.json();
       if (data?.success) {
-        alertSuccess("Berhasil Dihapus Paksa!", data.message || "Rekening dan seluruh mutasinya telah terhapus permanen.");
+        alertSuccess(
+          "Berhasil Dihapus Paksa!",
+          data.message ||
+            "Rekening dan seluruh mutasinya telah terhapus permanen.",
+        );
         showEditModal = false;
         await loadAccounts();
       } else {
-        alertError("Gagal Hapus Paksa", data?.error?.message || "Terjadi kesalahan server");
+        alertError(
+          "Gagal Hapus Paksa",
+          data?.error?.message || "Terjadi kesalahan server",
+        );
       }
     } catch (err: any) {
       alertError("Terjadi Kesalahan", err.message);
@@ -335,15 +501,20 @@
 
   let filteredAccounts = $derived(
     accounts.filter((a) => {
-      const matchesSearch = a.account_name.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesSearch = a.account_name
+        .toLowerCase()
+        .includes(searchQuery.toLowerCase());
       const matchesStatus = filterStatus === "all" ? true : a.is_active;
-      const matchesBranch = filterBranch === "all" ? true : (a.branch_id === filterBranch);
+      const matchesBranch =
+        filterBranch === "all" ? true : a.branch_id === filterBranch;
       return matchesSearch && matchesStatus && matchesBranch;
-    })
+    }),
   );
 
   let totalBalance = $derived(
-    accounts.filter((a) => a.is_active).reduce((sum, a) => sum + Number(a.balance || 0), 0)
+    accounts
+      .filter((a) => a.is_active)
+      .reduce((sum, a) => sum + Number(a.balance || 0), 0),
   );
 
   let totalActive = $derived(accounts.filter((a) => a.is_active).length);
@@ -358,18 +529,26 @@
   <!-- PAGE HEADER -->
   <div class="header-section">
     <div>
-      <div style="display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.25rem;">
+      <div
+        style="display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.25rem;"
+      >
         <span class="badge badge-primary">MASTER DATA</span>
         <h1 class="page-title">Master Rekening & Kas</h1>
       </div>
-      <p class="page-subtitle">Kelola daftar rekening bank, dompet digital, logo/avatar resmi, dan kas laci toko.</p>
+      <p class="page-subtitle">
+        Kelola daftar rekening bank, dompet digital, logo/avatar resmi, dan kas
+        laci toko.
+      </p>
     </div>
 
     <div style="display: flex; gap: 0.75rem; align-items: center;">
       <a href="/transfers" class="btn btn-outline">
         <Send size={16} /> Transfer Antar Kas
       </a>
-      <button class="btn btn-primary btn-lg" onclick={() => showAddModal = true}>
+      <button
+        class="btn btn-primary btn-lg"
+        onclick={() => (showAddModal = true)}
+      >
         <Plus size={18} /> Tambah Rekening
       </button>
     </div>
@@ -378,76 +557,116 @@
   <!-- KPI SUMMARY CARDS -->
   <div class="grid grid-cols-3 gap-4">
     <div class="card stat-card stat-primary">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: flex-start;"
+      >
         <span class="form-label">Total Saldo Likuiditas (Aktif)</span>
-        <div style="background: var(--primary-glow); padding: 0.4rem; border-radius: var(--radius-sm);">
+        <div
+          style="background: var(--primary-glow); padding: 0.4rem; border-radius: var(--radius-sm);"
+        >
           <Wallet size={18} class="text-primary" />
         </div>
       </div>
-      <h3 style="font-size: 1.6rem; font-family: var(--font-mono); font-weight: 800; color: var(--palette-coral);">
+      <h3
+        style="font-size: 1.6rem; font-family: var(--font-mono); font-weight: 800; color: var(--palette-coral);"
+      >
         {formatRp(totalBalance)}
       </h3>
-      <span class="text-xs text-muted">Akumulasi seluruh kas laci & rekening aktif</span>
+      <span class="text-xs text-muted"
+        >Akumulasi seluruh kas laci & rekening aktif</span
+      >
     </div>
 
     <div class="card stat-card stat-warning">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: flex-start;"
+      >
         <span class="form-label">Jumlah Rekening Aktif</span>
-        <div style="background: var(--warning-glow); padding: 0.4rem; border-radius: var(--radius-sm);">
+        <div
+          style="background: var(--warning-glow); padding: 0.4rem; border-radius: var(--radius-sm);"
+        >
           <CheckCircle2 size={18} style="color: var(--palette-peach);" />
         </div>
       </div>
-      <h3 style="font-size: 1.6rem; font-family: var(--font-mono); font-weight: 800;">
-        {totalActive} <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-muted);">/ {accounts.length} Akun</span>
+      <h3
+        style="font-size: 1.6rem; font-family: var(--font-mono); font-weight: 800;"
+      >
+        {totalActive}
+        <span
+          style="font-size: 0.9rem; font-weight: 600; color: var(--text-muted);"
+          >/ {accounts.length} Akun</span
+        >
       </h3>
-      <span class="text-xs text-muted">Siap digunakan untuk transaksi POS & Jasa</span>
+      <span class="text-xs text-muted"
+        >Siap digunakan untuk transaksi POS & Jasa</span
+      >
     </div>
 
     <div class="card stat-card stat-purple">
-      <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+      <div
+        style="display: flex; justify-content: space-between; align-items: flex-start;"
+      >
         <span class="form-label">Visual & Branding Logo</span>
-        <div style="background: rgba(139, 92, 246, 0.2); padding: 0.4rem; border-radius: var(--radius-sm);">
+        <div
+          style="background: rgba(139, 92, 246, 0.2); padding: 0.4rem; border-radius: var(--radius-sm);"
+        >
           <ImageIcon size={18} style="color: var(--purple);" />
         </div>
       </div>
-      <h3 style="font-size: 1.25rem; font-weight: 800; color: var(--text-main); margin-top: 0.25rem;">
+      <h3
+        style="font-size: 1.25rem; font-weight: 800; color: var(--text-main); margin-top: 0.25rem;"
+      >
         Logo Resmi Akun
       </h3>
-      <span class="text-xs text-muted">Mendukung upload gambar atau logo preset bank</span>
+      <span class="text-xs text-muted"
+        >Mendukung upload gambar atau logo preset bank</span
+      >
     </div>
   </div>
 
   <!-- SEARCH & FILTER CONTROLS -->
   <div class="card accounts-filter-card">
     <div style="position: relative; flex: 1; max-width: 400px;">
-      <input 
+      <input
         bind:value={searchQuery}
-        class="input text-sm" 
-        placeholder="Cari nama rekening atau bank..." 
+        class="input text-sm"
+        placeholder="Cari nama rekening atau bank..."
       />
-      <Search size={16} class="text-muted" style="position: absolute; right: 12px; top: 12px;" />
+      <Search
+        size={16}
+        class="text-muted"
+        style="position: absolute; right: 12px; top: 12px;"
+      />
     </div>
 
-    <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+    <div
+      style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;"
+    >
       <span class="text-xs text-muted font-bold">Filter Status:</span>
-      <button 
-        type="button" 
-        class="btn btn-sm {filterStatus === 'all' ? 'btn-primary' : 'btn-outline'}"
-        onclick={() => filterStatus = 'all'}
+      <button
+        type="button"
+        class="btn btn-sm {filterStatus === 'all'
+          ? 'btn-primary'
+          : 'btn-outline'}"
+        onclick={() => (filterStatus = "all")}
       >
         Semua ({accounts.length})
       </button>
-      <button 
-        type="button" 
-        class="btn btn-sm {filterStatus === 'active' ? 'btn-primary' : 'btn-outline'}"
-        onclick={() => filterStatus = 'active'}
+      <button
+        type="button"
+        class="btn btn-sm {filterStatus === 'active'
+          ? 'btn-primary'
+          : 'btn-outline'}"
+        onclick={() => (filterStatus = "active")}
       >
         Hanya Aktif ({totalActive})
       </button>
 
-      <span class="text-xs text-muted font-bold" style="margin-left: 0.5rem;">Cabang:</span>
-      <select 
-        class="select" 
+      <span class="text-xs text-muted font-bold" style="margin-left: 0.5rem;"
+        >Cabang:</span
+      >
+      <select
+        class="select"
         style="padding: 0.25rem 0.5rem; font-size: 0.78rem; font-weight: 700; width: auto;"
         bind:value={filterBranch}
       >
@@ -461,33 +680,51 @@
 
   <!-- ACCOUNTS 3D NEUMORPHIC GRID -->
   {#if loading}
-    <div class="card" style="text-align: center; padding: 4rem; color: var(--text-muted);">
+    <div
+      class="card"
+      style="text-align: center; padding: 4rem; color: var(--text-muted);"
+    >
       <p>Memuat data rekening kas & bank...</p>
     </div>
   {:else if filteredAccounts.length === 0}
-    <div class="card" style="text-align: center; padding: 4rem; color: var(--text-muted);">
-      <AlertCircle size={32} style="margin: 0 auto 0.75rem auto; opacity: 0.5;" />
-      <h3 style="font-size: 1.1rem; font-weight: 700; color: var(--text-main);">Tidak ada rekening ditemukan</h3>
-      <p style="font-size: 0.85rem; margin-top: 0.25rem;">Coba sesuaikan kata kunci pencarian atau tambah rekening baru.</p>
+    <div
+      class="card"
+      style="text-align: center; padding: 4rem; color: var(--text-muted);"
+    >
+      <AlertCircle
+        size={32}
+        style="margin: 0 auto 0.75rem auto; opacity: 0.5;"
+      />
+      <h3 style="font-size: 1.1rem; font-weight: 700; color: var(--text-main);">
+        Tidak ada rekening ditemukan
+      </h3>
+      <p style="font-size: 0.85rem; margin-top: 0.25rem;">
+        Coba sesuaikan kata kunci pencarian atau tambah rekening baru.
+      </p>
     </div>
   {:else}
     <div class="grid grid-cols-3 gap-4">
       {#each filteredAccounts as acc}
         {@const typeInfo = getAccountType(acc.account_name)}
-        <div class="card account-3d-card" class:account-inactive={!acc.is_active}>
+        <div
+          class="card account-3d-card"
+          class:account-inactive={!acc.is_active}
+        >
           <!-- Card Top Bar: Logo & Badges -->
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.85rem;">
+          <div
+            style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.85rem;"
+          >
             <!-- Brand Logo / Avatar Box -->
             <div class="account-logo-box">
               {#if acc.image_url}
-                <img 
-                  src={acc.image_url} 
-                  alt={acc.account_name} 
+                <img
+                  src={acc.image_url}
+                  alt={acc.account_name}
                   class="logo-img"
                   onerror={(e) => {
                     const img = e.currentTarget as HTMLImageElement;
-                    img.style.display = 'none';
-                    img.parentElement?.classList.add('fallback-mode');
+                    img.style.display = "none";
+                    img.parentElement?.classList.add("fallback-mode");
                   }}
                 />
               {:else}
@@ -496,23 +733,39 @@
             </div>
 
             <!-- Status Indicator & Type Badge -->
-            <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem;">
-              <span class="badge {acc.is_active ? 'badge-success' : 'badge-danger'}">
-                {acc.is_active ? 'Aktif' : 'Nonaktif'}
+            <div
+              style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem;"
+            >
+              <span
+                class="badge {acc.is_active ? 'badge-success' : 'badge-danger'}"
+              >
+                {acc.is_active ? "Aktif" : "Nonaktif"}
               </span>
-              <span class="badge" style="background: rgba(218, 101, 86, 0.12); color: {typeInfo.color}; font-size: 0.68rem;">
+              <span
+                class="badge"
+                style="background: rgba(218, 101, 86, 0.12); color: {typeInfo.color}; font-size: 0.68rem;"
+              >
                 {typeInfo.label}
               </span>
-              {#if acc.branch_id === 'cabang-1'}
-                <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #059669; font-size: 0.65rem; font-weight: 700;">
+              {#if acc.branch_id === "cabang-1"}
+                <span
+                  class="badge"
+                  style="background: rgba(16, 185, 129, 0.15); color: #059669; font-size: 0.65rem; font-weight: 700;"
+                >
                   Toko 1 (Pusat)
                 </span>
-              {:else if acc.branch_id === 'cabang-2'}
-                <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #2563eb; font-size: 0.65rem; font-weight: 700;">
+              {:else if acc.branch_id === "cabang-2"}
+                <span
+                  class="badge"
+                  style="background: rgba(59, 130, 246, 0.15); color: #2563eb; font-size: 0.65rem; font-weight: 700;"
+                >
                   Toko 2 (Cabang)
                 </span>
               {:else}
-                <span class="badge" style="background: rgba(235, 137, 91, 0.15); color: #d97706; font-size: 0.65rem; font-weight: 700;">
+                <span
+                  class="badge"
+                  style="background: rgba(235, 137, 91, 0.15); color: #d97706; font-size: 0.65rem; font-weight: 700;"
+                >
                   Semua Cabang
                 </span>
               {/if}
@@ -521,37 +774,44 @@
 
           <!-- Account Name -->
           <h3 class="account-title">{acc.account_name}</h3>
-          <span class="text-xs text-muted" style="display: block; margin-bottom: 1rem;">ID Rekening: #{acc.id}</span>
+          <span
+            class="text-xs text-muted"
+            style="display: block; margin-bottom: 1rem;"
+            >ID Rekening: #{acc.id}</span
+          >
 
           <!-- Balance Box (Sunken Well) -->
           <div class="balance-box">
-            <span class="text-xs text-muted font-bold" style="letter-spacing: 0.05em;">SALDO SAAT INI</span>
+            <span
+              class="text-xs text-muted font-bold"
+              style="letter-spacing: 0.05em;">SALDO SAAT INI</span
+            >
             <div class="balance-num font-mono">{formatRp(acc.balance)}</div>
           </div>
 
           <!-- Action Buttons Bar -->
           <div class="account-actions">
-            <button 
-              type="button" 
-              class="btn btn-outline btn-sm action-btn" 
+            <button
+              type="button"
+              class="btn btn-outline btn-sm action-btn"
               onclick={() => openMutationsModal(acc)}
               title="Lihat Mutasi Kas Akun"
             >
               <History size={14} /> Mutasi
             </button>
 
-            <button 
-              type="button" 
-              class="btn btn-outline btn-sm action-btn" 
+            <button
+              type="button"
+              class="btn btn-outline btn-sm action-btn"
               onclick={() => openEditModal(acc)}
               title="Ubah Nama, Logo, atau Status"
             >
               <Edit size={14} /> Edit
             </button>
 
-            <button 
-              type="button" 
-              class="btn btn-outline btn-sm action-btn delete-btn" 
+            <button
+              type="button"
+              class="btn btn-outline btn-sm action-btn delete-btn"
               onclick={() => handleDeleteAccount(acc)}
               title={acc.is_active ? "Nonaktifkan Rekening" : "Hapus Rekening"}
             >
@@ -559,9 +819,9 @@
             </button>
 
             {#if auth.isOwner}
-              <button 
-                type="button" 
-                class="btn btn-outline btn-sm action-btn force-delete-btn" 
+              <button
+                type="button"
+                class="btn btn-outline btn-sm action-btn force-delete-btn"
                 onclick={() => handleForceDeleteAccount(acc)}
                 title="HAPUS PAKSA (Khusus Owner): Hapus rekening beserta seluruh riwayat mutasinya sampai tuntas"
               >
@@ -583,60 +843,85 @@
       <div class="modal-dialog" style="max-width: 560px;">
         <div class="modal-header">
           <div style="display: flex; align-items: center; gap: 0.6rem;">
-            <div style="background: var(--primary-glow); padding: 0.4rem; border-radius: var(--radius-sm); color: var(--palette-coral);">
+            <div
+              style="background: var(--primary-glow); padding: 0.4rem; border-radius: var(--radius-sm); color: var(--palette-coral);"
+            >
               <Landmark size={20} />
             </div>
             <div>
-              <h3 style="font-size: 1.15rem; font-weight: 800;">Tambah Rekening Baru</h3>
-              <p class="text-xs text-muted">Daftarkan akun kas laci, bank, atau dompet digital toko.</p>
+              <h3 style="font-size: 1.15rem; font-weight: 800;">
+                Tambah Rekening Baru
+              </h3>
+              <p class="text-xs text-muted">
+                Daftarkan akun kas laci, bank, atau dompet digital toko.
+              </p>
             </div>
           </div>
-          <button type="button" class="btn btn-outline btn-sm" onclick={() => showAddModal = false}>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            onclick={() => (showAddModal = false)}
+          >
             <X size={16} />
           </button>
         </div>
 
         <form onsubmit={handleCreateAccount}>
-          <div class="modal-body" style="display: flex; flex-direction: column; gap: 1.15rem;">
+          <div
+            class="modal-body"
+            style="display: flex; flex-direction: column; gap: 1.15rem;"
+          >
             <!-- Nama Rekening -->
             <div class="form-group" style="margin-bottom: 0;">
-              <label class="form-label" for="add-account-name">Nama Rekening / Akun</label>
-              <input 
+              <label class="form-label" for="add-account-name"
+                >Nama Rekening / Akun</label
+              >
+              <input
                 id="add-account-name"
-                bind:value={newAccountName} 
-                class="input input-lg" 
-                placeholder="Contoh: SeaBank Kasir, BCA Utama, Laci Kasir..." 
-                required 
+                bind:value={newAccountName}
+                class="input input-lg"
+                placeholder="Contoh: SeaBank Kasir, BCA Utama, Laci Kasir..."
+                required
               />
             </div>
 
             <!-- Logo / Gambar Rekening Section -->
             <div class="form-group" style="margin-bottom: 0;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
-                <label class="form-label" style="margin: 0;">Logo / Gambar Rekening (Opsional)</label>
+              <div
+                style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;"
+              >
+                <label class="form-label" style="margin: 0;"
+                  >Logo / Gambar Rekening (Opsional)</label
+                >
                 <!-- Mode Switcher -->
                 <div style="display: flex; gap: 0.3rem;">
-                  <button 
-                    type="button" 
-                    class="btn btn-sm {addLogoMode === 'preset' ? 'btn-primary' : 'btn-outline'}" 
+                  <button
+                    type="button"
+                    class="btn btn-sm {addLogoMode === 'preset'
+                      ? 'btn-primary'
+                      : 'btn-outline'}"
                     style="padding: 0.15rem 0.5rem; font-size: 0.7rem;"
-                    onclick={() => addLogoMode = 'preset'}
+                    onclick={() => (addLogoMode = "preset")}
                   >
                     Preset Bank
                   </button>
-                  <button 
-                    type="button" 
-                    class="btn btn-sm {addLogoMode === 'upload' ? 'btn-primary' : 'btn-outline'}" 
+                  <button
+                    type="button"
+                    class="btn btn-sm {addLogoMode === 'upload'
+                      ? 'btn-primary'
+                      : 'btn-outline'}"
                     style="padding: 0.15rem 0.5rem; font-size: 0.7rem;"
-                    onclick={() => addLogoMode = 'upload'}
+                    onclick={() => (addLogoMode = "upload")}
                   >
                     Upload File
                   </button>
-                  <button 
-                    type="button" 
-                    class="btn btn-sm {addLogoMode === 'url' ? 'btn-primary' : 'btn-outline'}" 
+                  <button
+                    type="button"
+                    class="btn btn-sm {addLogoMode === 'url'
+                      ? 'btn-primary'
+                      : 'btn-outline'}"
                     style="padding: 0.15rem 0.5rem; font-size: 0.7rem;"
-                    onclick={() => addLogoMode = 'url'}
+                    onclick={() => (addLogoMode = "url")}
                   >
                     Link URL
                   </button>
@@ -644,7 +929,7 @@
               </div>
 
               <!-- PREVIEW CONTAINER & CONTROLS -->
-              <div 
+              <div
                 class="logo-preview-box"
                 ondragover={(e) => e.preventDefault()}
                 ondrop={(e) => handleDrop(e, false)}
@@ -655,48 +940,64 @@
                   {#if isOptimizingImage}
                     <Zap size={22} class="pulsing-icon text-primary" />
                   {:else if newImageUrl}
-                    <img 
-                      src={newImageUrl} 
-                      alt="Preview Logo" 
+                    <img
+                      src={newImageUrl}
+                      alt="Preview Logo"
                       style="width: 100%; height: 100%; object-fit: contain; padding: 4px;"
                     />
                   {:else}
-                    <Landmark size={24} style="color: var(--text-muted); opacity: 0.6;" />
+                    <Landmark
+                      size={24}
+                      style="color: var(--text-muted); opacity: 0.6;"
+                    />
                   {/if}
                 </div>
 
                 <!-- Input according to selected mode -->
                 <div style="flex: 1; min-width: 0;">
-                  {#if addLogoMode === 'preset'}
+                  {#if addLogoMode === "preset"}
                     <!-- 1-Click Preset Grid -->
                     <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
                       {#each PRESET_LOGOS as p}
-                        <button 
+                        <button
                           type="button"
-                          class="preset-chip" 
+                          class="preset-chip"
                           class:selected={newImageUrl === p.url}
-                          onclick={() => { newImageUrl = p.url; newImageStats = null; }}
+                          onclick={() => {
+                            newImageUrl = p.url;
+                            newImageStats = null;
+                          }}
                         >
                           <img src={p.url} alt={p.name} class="chip-img" />
                           <span>{p.label}</span>
                         </button>
                       {/each}
                     </div>
-                  {:else if addLogoMode === 'upload'}
+                  {:else if addLogoMode === "upload"}
                     <!-- File Upload Input with WebP auto converter -->
-                    <div style="display: flex; flex-direction: column; gap: 0.35rem;">
-                      <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-                        <label class="btn btn-primary btn-sm" style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;">
+                    <div
+                      style="display: flex; flex-direction: column; gap: 0.35rem;"
+                    >
+                      <div
+                        style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;"
+                      >
+                        <label
+                          class="btn btn-primary btn-sm"
+                          style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;"
+                        >
                           <Upload size={14} /> Upload & Auto WebP
-                          <input 
-                            type="file" 
-                            accept="image/*" 
-                            style="display: none;" 
-                            onchange={(e) => handleFileSelect(e, false)} 
+                          <input
+                            type="file"
+                            accept="image/*"
+                            style="display: none;"
+                            onchange={(e) => handleFileSelect(e, false)}
                             disabled={isOptimizingImage}
                           />
                         </label>
-                        <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-size: 0.68rem; font-weight: 700; display: inline-flex; align-items: center; gap: 0.25rem;">
+                        <span
+                          class="badge"
+                          style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-size: 0.68rem; font-weight: 700; display: inline-flex; align-items: center; gap: 0.25rem;"
+                        >
                           <Zap size={11} strokeWidth={2.5} />
                           <span>Otomatis Kompresi WebP</span>
                         </span>
@@ -704,23 +1005,31 @@
                       {#if newImageStats}
                         <div class="webp-stat-badge">
                           <CheckCircle2 size={12} class="text-success" />
-                          <span>WebP {formatBytes(newImageStats.optimizedSize)}</span>
-                          <span class="text-success font-bold">(-{newImageStats.savedPercentage}%)</span>
+                          <span
+                            >WebP {formatBytes(
+                              newImageStats.optimizedSize,
+                            )}</span
+                          >
+                          <span class="text-success font-bold"
+                            >(-{newImageStats.savedPercentage}%)</span
+                          >
                         </div>
                       {/if}
                     </div>
                   {:else}
                     <!-- Direct URL Input -->
-                    <div style="display: flex; gap: 0.4rem; align-items: center;">
-                      <input 
-                        bind:value={newImageUrl} 
-                        class="input text-sm" 
-                        placeholder="https://example.com/logo-bank.png" 
+                    <div
+                      style="display: flex; gap: 0.4rem; align-items: center;"
+                    >
+                      <input
+                        bind:value={newImageUrl}
+                        class="input text-sm"
+                        placeholder="https://example.com/logo-bank.png"
                       />
                       {#if newImageUrl && !newImageUrl.startsWith("data:image/webp")}
-                        <button 
-                          type="button" 
-                          class="btn btn-outline btn-sm" 
+                        <button
+                          type="button"
+                          class="btn btn-outline btn-sm"
                           style="white-space: nowrap; font-size: 0.72rem;"
                           onclick={() => convertUrlToWebP(false)}
                           disabled={isOptimizingImage}
@@ -734,11 +1043,14 @@
 
                 <!-- Reset / Clear Logo -->
                 {#if newImageUrl}
-                  <button 
-                    type="button" 
-                    class="btn btn-outline btn-sm" 
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
                     style="padding: 0.35rem 0.5rem; color: var(--danger);"
-                    onclick={() => { newImageUrl = ""; newImageStats = null; }}
+                    onclick={() => {
+                      newImageUrl = "";
+                      newImageStats = null;
+                    }}
                     title="Hapus Logo"
                   >
                     <X size={14} />
@@ -749,50 +1061,77 @@
 
             <!-- Saldo Awal -->
             <div class="form-group" style="margin-bottom: 0;">
-              <label class="form-label" for="add-initial-balance">Saldo Awal (Rp)</label>
-              <input 
+              <label class="form-label" for="add-initial-balance"
+                >Saldo Awal (Rp)</label
+              >
+              <input
                 id="add-initial-balance"
-                type="number" 
-                bind:value={newInitialBalance} 
-                class="input font-mono" 
+                type="number"
+                bind:value={newInitialBalance}
+                class="input font-mono"
                 min="0"
                 step="1000"
-                placeholder="0" 
+                placeholder="0"
               />
-              <span class="text-xs text-muted" style="margin-top: 0.25rem;">Jika diisi > 0, otomatis akan dicatat sebagai mutasi Saldo Awal di buku besar.</span>
+              <span class="text-xs text-muted" style="margin-top: 0.25rem;"
+                >Jika diisi > 0, otomatis akan dicatat sebagai mutasi Saldo Awal
+                di buku besar.</span
+              >
             </div>
 
             <!-- Cabang Penugasan -->
             <div class="form-group" style="margin-bottom: 0;">
-              <label class="form-label" for="add-account-branch">Cabang Penugasan</label>
-              <select id="add-account-branch" class="select" bind:value={newBranchId}>
+              <label class="form-label" for="add-account-branch"
+                >Cabang Penugasan</label
+              >
+              <select
+                id="add-account-branch"
+                class="select"
+                bind:value={newBranchId}
+              >
                 <option value="all">Terkonsolidasi (Semua Cabang)</option>
                 {#each branch.branches as b}
                   <option value={b.id}>Khusus {b.name}</option>
                 {/each}
               </select>
-              <span class="text-xs text-muted" style="margin-top: 0.25rem;">Tentukan apakah rekening kas/bank ini dapat diakses semua cabang atau khusus untuk kasir cabang tertentu.</span>
+              <span class="text-xs text-muted" style="margin-top: 0.25rem;"
+                >Tentukan apakah rekening kas/bank ini dapat diakses semua
+                cabang atau khusus untuk kasir cabang tertentu.</span
+              >
             </div>
 
             <!-- Checkbox Aktif -->
-            <div style="display: flex; align-items: center; gap: 0.6rem; padding: 0.75rem; background: var(--bg-input); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">
-              <input 
-                type="checkbox" 
-                id="newIsActive" 
-                bind:checked={newIsActive} 
+            <div
+              style="display: flex; align-items: center; gap: 0.6rem; padding: 0.75rem; background: var(--bg-input); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);"
+            >
+              <input
+                type="checkbox"
+                id="newIsActive"
+                bind:checked={newIsActive}
                 style="width: 18px; height: 18px; cursor: pointer; accent-color: var(--palette-coral);"
               />
-              <label for="newIsActive" style="font-size: 0.85rem; font-weight: 600; cursor: pointer; user-select: none;">
+              <label
+                for="newIsActive"
+                style="font-size: 0.85rem; font-weight: 600; cursor: pointer; user-select: none;"
+              >
                 Langsung aktifkan rekening ini untuk transaksi kasir
               </label>
             </div>
           </div>
 
           <div class="modal-footer">
-            <button type="button" class="btn btn-outline" onclick={() => showAddModal = false}>
+            <button
+              type="button"
+              class="btn btn-outline"
+              onclick={() => (showAddModal = false)}
+            >
               Batal
             </button>
-            <button type="submit" class="btn btn-primary" disabled={isSubmitting}>
+            <button
+              type="submit"
+              class="btn btn-primary"
+              disabled={isSubmitting}
+            >
               {isSubmitting ? "Menyimpan..." : "Simpan Rekening"}
             </button>
           </div>
@@ -809,59 +1148,84 @@
       <div class="modal-dialog" style="max-width: 560px;">
         <div class="modal-header">
           <div style="display: flex; align-items: center; gap: 0.6rem;">
-            <div style="background: var(--primary-glow); padding: 0.4rem; border-radius: var(--radius-sm); color: var(--palette-coral);">
+            <div
+              style="background: var(--primary-glow); padding: 0.4rem; border-radius: var(--radius-sm); color: var(--palette-coral);"
+            >
               <Edit size={20} />
             </div>
             <div>
-              <h3 style="font-size: 1.15rem; font-weight: 800;">Edit Rekening</h3>
-              <p class="text-xs text-muted">Perbarui nama, logo resmi, dan status aktif rekening.</p>
+              <h3 style="font-size: 1.15rem; font-weight: 800;">
+                Edit Rekening
+              </h3>
+              <p class="text-xs text-muted">
+                Perbarui nama, logo resmi, dan status aktif rekening.
+              </p>
             </div>
           </div>
-          <button type="button" class="btn btn-outline btn-sm" onclick={() => showEditModal = false}>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            onclick={() => (showEditModal = false)}
+          >
             <X size={16} />
           </button>
         </div>
 
         <form onsubmit={handleUpdateAccount}>
-          <div class="modal-body" style="display: flex; flex-direction: column; gap: 1.15rem;">
+          <div
+            class="modal-body"
+            style="display: flex; flex-direction: column; gap: 1.15rem;"
+          >
             <!-- Nama Rekening -->
             <div class="form-group" style="margin-bottom: 0;">
-              <label class="form-label" for="edit-account-name">Nama Rekening / Akun</label>
-              <input 
+              <label class="form-label" for="edit-account-name"
+                >Nama Rekening / Akun</label
+              >
+              <input
                 id="edit-account-name"
-                bind:value={editAccountName} 
-                class="input input-lg" 
-                required 
+                bind:value={editAccountName}
+                class="input input-lg"
+                required
               />
             </div>
 
             <!-- Logo Section -->
             <div class="form-group" style="margin-bottom: 0;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
-                <label class="form-label" style="margin: 0;">Logo / Gambar Rekening</label>
+              <div
+                style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;"
+              >
+                <label class="form-label" style="margin: 0;"
+                  >Logo / Gambar Rekening</label
+                >
                 <!-- Mode Switcher -->
                 <div style="display: flex; gap: 0.3rem;">
-                  <button 
-                    type="button" 
-                    class="btn btn-sm {editLogoMode === 'preset' ? 'btn-primary' : 'btn-outline'}" 
+                  <button
+                    type="button"
+                    class="btn btn-sm {editLogoMode === 'preset'
+                      ? 'btn-primary'
+                      : 'btn-outline'}"
                     style="padding: 0.15rem 0.5rem; font-size: 0.7rem;"
-                    onclick={() => editLogoMode = 'preset'}
+                    onclick={() => (editLogoMode = "preset")}
                   >
                     Preset Bank
                   </button>
-                  <button 
-                    type="button" 
-                    class="btn btn-sm {editLogoMode === 'upload' ? 'btn-primary' : 'btn-outline'}" 
+                  <button
+                    type="button"
+                    class="btn btn-sm {editLogoMode === 'upload'
+                      ? 'btn-primary'
+                      : 'btn-outline'}"
                     style="padding: 0.15rem 0.5rem; font-size: 0.7rem;"
-                    onclick={() => editLogoMode = 'upload'}
+                    onclick={() => (editLogoMode = "upload")}
                   >
                     Upload File
                   </button>
-                  <button 
-                    type="button" 
-                    class="btn btn-sm {editLogoMode === 'url' ? 'btn-primary' : 'btn-outline'}" 
+                  <button
+                    type="button"
+                    class="btn btn-sm {editLogoMode === 'url'
+                      ? 'btn-primary'
+                      : 'btn-outline'}"
                     style="padding: 0.15rem 0.5rem; font-size: 0.7rem;"
-                    onclick={() => editLogoMode = 'url'}
+                    onclick={() => (editLogoMode = "url")}
                   >
                     Link URL
                   </button>
@@ -869,7 +1233,7 @@
               </div>
 
               <!-- PREVIEW CONTAINER & CONTROLS -->
-              <div 
+              <div
                 class="logo-preview-box"
                 ondragover={(e) => e.preventDefault()}
                 ondrop={(e) => handleDrop(e, true)}
@@ -880,46 +1244,62 @@
                   {#if isOptimizingImage}
                     <Zap size={22} class="pulsing-icon text-primary" />
                   {:else if editImageUrl}
-                    <img 
-                      src={editImageUrl} 
-                      alt="Preview Logo" 
+                    <img
+                      src={editImageUrl}
+                      alt="Preview Logo"
                       style="width: 100%; height: 100%; object-fit: contain; padding: 4px;"
                     />
                   {:else}
-                    <Landmark size={24} style="color: var(--text-muted); opacity: 0.6;" />
+                    <Landmark
+                      size={24}
+                      style="color: var(--text-muted); opacity: 0.6;"
+                    />
                   {/if}
                 </div>
 
                 <!-- Input according to selected mode -->
                 <div style="flex: 1; min-width: 0;">
-                  {#if editLogoMode === 'preset'}
+                  {#if editLogoMode === "preset"}
                     <div style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
                       {#each PRESET_LOGOS as p}
-                        <button 
+                        <button
                           type="button"
-                          class="preset-chip" 
+                          class="preset-chip"
                           class:selected={editImageUrl === p.url}
-                          onclick={() => { editImageUrl = p.url; editImageStats = null; }}
+                          onclick={() => {
+                            editImageUrl = p.url;
+                            editImageStats = null;
+                          }}
                         >
                           <img src={p.url} alt={p.name} class="chip-img" />
                           <span>{p.label}</span>
                         </button>
                       {/each}
                     </div>
-                  {:else if editLogoMode === 'upload'}
-                    <div style="display: flex; flex-direction: column; gap: 0.35rem;">
-                      <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-                        <label class="btn btn-primary btn-sm" style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;">
+                  {:else if editLogoMode === "upload"}
+                    <div
+                      style="display: flex; flex-direction: column; gap: 0.35rem;"
+                    >
+                      <div
+                        style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;"
+                      >
+                        <label
+                          class="btn btn-primary btn-sm"
+                          style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;"
+                        >
                           <Upload size={14} /> Ganti File & Auto WebP
-                          <input 
-                            type="file" 
-                            accept="image/*" 
-                            style="display: none;" 
-                            onchange={(e) => handleFileSelect(e, true)} 
+                          <input
+                            type="file"
+                            accept="image/*"
+                            style="display: none;"
+                            onchange={(e) => handleFileSelect(e, true)}
                             disabled={isOptimizingImage}
                           />
                         </label>
-                        <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-size: 0.68rem; font-weight: 700; display: inline-flex; align-items: center; gap: 0.25rem;">
+                        <span
+                          class="badge"
+                          style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-size: 0.68rem; font-weight: 700; display: inline-flex; align-items: center; gap: 0.25rem;"
+                        >
                           <Zap size={11} strokeWidth={2.5} />
                           <span>Otomatis Kompresi WebP</span>
                         </span>
@@ -927,22 +1307,30 @@
                       {#if editImageStats}
                         <div class="webp-stat-badge">
                           <CheckCircle2 size={12} class="text-success" />
-                          <span>WebP {formatBytes(editImageStats.optimizedSize)}</span>
-                          <span class="text-success font-bold">(-{editImageStats.savedPercentage}%)</span>
+                          <span
+                            >WebP {formatBytes(
+                              editImageStats.optimizedSize,
+                            )}</span
+                          >
+                          <span class="text-success font-bold"
+                            >(-{editImageStats.savedPercentage}%)</span
+                          >
                         </div>
                       {/if}
                     </div>
                   {:else}
-                    <div style="display: flex; gap: 0.4rem; align-items: center;">
-                      <input 
-                        bind:value={editImageUrl} 
-                        class="input text-sm" 
-                        placeholder="https://example.com/logo-bank.png" 
+                    <div
+                      style="display: flex; gap: 0.4rem; align-items: center;"
+                    >
+                      <input
+                        bind:value={editImageUrl}
+                        class="input text-sm"
+                        placeholder="https://example.com/logo-bank.png"
                       />
                       {#if editImageUrl && !editImageUrl.startsWith("data:image/webp")}
-                        <button 
-                          type="button" 
-                          class="btn btn-outline btn-sm" 
+                        <button
+                          type="button"
+                          class="btn btn-outline btn-sm"
                           style="white-space: nowrap; font-size: 0.72rem;"
                           onclick={() => convertUrlToWebP(true)}
                           disabled={isOptimizingImage}
@@ -955,11 +1343,14 @@
                 </div>
 
                 {#if editImageUrl}
-                  <button 
-                    type="button" 
-                    class="btn btn-outline btn-sm" 
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
                     style="padding: 0.35rem 0.5rem; color: var(--danger);"
-                    onclick={() => { editImageUrl = ""; editImageStats = null; }}
+                    onclick={() => {
+                      editImageUrl = "";
+                      editImageStats = null;
+                    }}
                     title="Hapus Logo"
                   >
                     <X size={14} />
@@ -969,22 +1360,33 @@
             </div>
 
             <!-- Checkbox Aktif -->
-            <div style="display: flex; align-items: center; gap: 0.6rem; padding: 0.75rem; background: var(--bg-input); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);">
-              <input 
-                type="checkbox" 
-                id="editIsActive" 
-                bind:checked={editIsActive} 
+            <div
+              style="display: flex; align-items: center; gap: 0.6rem; padding: 0.75rem; background: var(--bg-input); border-radius: var(--radius-md); border: 1px solid var(--border-subtle);"
+            >
+              <input
+                type="checkbox"
+                id="editIsActive"
+                bind:checked={editIsActive}
                 style="width: 18px; height: 18px; cursor: pointer; accent-color: var(--palette-coral);"
               />
-              <label for="editIsActive" style="font-size: 0.85rem; font-weight: 600; cursor: pointer; user-select: none;">
+              <label
+                for="editIsActive"
+                style="font-size: 0.85rem; font-weight: 600; cursor: pointer; user-select: none;"
+              >
                 Status Rekening Aktif
               </label>
             </div>
 
             <!-- Cabang Penugasan -->
             <div class="form-group" style="margin-bottom: 0;">
-              <label class="form-label" for="edit-account-branch">Cabang Penugasan</label>
-              <select id="edit-account-branch" class="select" bind:value={editBranchId}>
+              <label class="form-label" for="edit-account-branch"
+                >Cabang Penugasan</label
+              >
+              <select
+                id="edit-account-branch"
+                class="select"
+                bind:value={editBranchId}
+              >
                 <option value="all">Terkonsolidasi (Semua Cabang)</option>
                 {#each branch.branches as b}
                   <option value={b.id}>Khusus {b.name}</option>
@@ -993,14 +1395,22 @@
             </div>
           </div>
 
-          <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+          <div
+            class="modal-footer"
+            style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;"
+          >
             <div>
               {#if auth.isOwner && editId}
-                <button 
-                  type="button" 
-                  class="btn btn-outline btn-sm" 
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
                   style="color: var(--danger); border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08);"
-                  onclick={() => handleForceDeleteAccount({ id: editId, account_name: editAccountName, balance: 0 })}
+                  onclick={() =>
+                    handleForceDeleteAccount({
+                      id: editId,
+                      account_name: editAccountName,
+                      balance: 0,
+                    })}
                   title="HAPUS PAKSA (Khusus Owner): Hapus permanen rekening & semua mutasi"
                 >
                   <Trash2 size={14} />
@@ -1009,10 +1419,18 @@
               {/if}
             </div>
             <div style="display: flex; gap: 0.5rem;">
-              <button type="button" class="btn btn-outline" onclick={() => showEditModal = false}>
+              <button
+                type="button"
+                class="btn btn-outline"
+                onclick={() => (showEditModal = false)}
+              >
                 Batal
               </button>
-              <button type="submit" class="btn btn-primary" disabled={isSubmitting}>
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={isSubmitting}
+              >
                 {isSubmitting ? "Menyimpan..." : "Simpan Perubahan"}
               </button>
             </div>
@@ -1033,30 +1451,42 @@
             <!-- Logo in Header -->
             <div class="header-logo-box">
               {#if selectedAccount.image_url}
-                <img 
-                  src={selectedAccount.image_url} 
-                  alt={selectedAccount.account_name} 
-                  style="width: 100%; height: 100%; object-fit: contain; padding: 2px;" 
+                <img
+                  src={selectedAccount.image_url}
+                  alt={selectedAccount.account_name}
+                  style="width: 100%; height: 100%; object-fit: contain; padding: 2px;"
                 />
               {:else}
                 <Landmark size={20} style="color: var(--palette-coral);" />
               {/if}
             </div>
             <div>
-              <h3 style="font-size: 1.15rem; font-weight: 800;">Riwayat Mutasi: {selectedAccount.account_name}</h3>
-              <p class="text-xs text-muted">20 catatan transaksi arus masuk & keluar terakhir.</p>
+              <h3 style="font-size: 1.15rem; font-weight: 800;">
+                Riwayat Mutasi: {selectedAccount.account_name}
+              </h3>
+              <p class="text-xs text-muted">
+                20 catatan transaksi arus masuk & keluar terakhir.
+              </p>
             </div>
           </div>
-          <button type="button" class="btn btn-outline btn-sm" onclick={() => showMutationsModal = false}>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            onclick={() => (showMutationsModal = false)}
+          >
             <X size={16} />
           </button>
         </div>
 
         <div class="modal-body" style="padding: 1rem;">
           {#if loadingMutations}
-            <p class="text-center text-muted" style="padding: 2rem;">Memuat daftar mutasi...</p>
+            <p class="text-center text-muted" style="padding: 2rem;">
+              Memuat daftar mutasi...
+            </p>
           {:else if accountMutations.length === 0}
-            <div style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+            <div
+              style="text-align: center; padding: 2.5rem; color: var(--text-muted);"
+            >
               <p>Belum ada riwayat mutasi untuk rekening ini.</p>
             </div>
           {:else}
@@ -1075,21 +1505,38 @@
                   {#each accountMutations as mut}
                     <tr>
                       <td class="font-mono text-xs text-muted">
-                        {new Date(mut.created_at).toLocaleDateString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(mut.created_at).toLocaleDateString("id-ID", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
                       </td>
                       <td>
-                        <span class="badge {mut.mutation_type === 'in' ? 'badge-success' : 'badge-danger'}">
-                          {mut.mutation_type === 'in' ? '+ Masuk' : '- Keluar'}
+                        <span
+                          class="badge {mut.mutation_type === 'in'
+                            ? 'badge-success'
+                            : 'badge-danger'}"
+                        >
+                          {mut.mutation_type === "in" ? "+ Masuk" : "- Keluar"}
                         </span>
                       </td>
-                      <td class="text-right font-mono font-bold {mut.mutation_type === 'in' ? 'text-success' : 'text-danger'}">
-                        {mut.mutation_type === 'in' ? '+' : '-'}{formatRp(mut.amount)}
+                      <td
+                        class="text-right font-mono font-bold {mut.mutation_type ===
+                        'in'
+                          ? 'text-success'
+                          : 'text-danger'}"
+                      >
+                        {mut.mutation_type === "in" ? "+" : "-"}{formatRp(
+                          mut.amount,
+                        )}
                       </td>
                       <td class="text-right font-mono text-muted text-xs">
                         {formatRp(mut.balance_after)}
                       </td>
-                      <td class="text-xs" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                        {mut.note || '-'}
+                      <td
+                        class="text-xs"
+                        style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                      >
+                        {mut.note || "-"}
                       </td>
                     </tr>
                   {/each}
@@ -1100,7 +1547,11 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" class="btn btn-outline" onclick={() => showMutationsModal = false}>
+          <button
+            type="button"
+            class="btn btn-outline"
+            onclick={() => (showMutationsModal = false)}
+          >
             Tutup
           </button>
         </div>
@@ -1167,7 +1618,9 @@
     position: relative;
     padding: 1.4rem;
     border-radius: 22px;
-    transition: transform 0.25s cubic-bezier(0.34, 1.25, 0.64, 1), box-shadow 0.25s ease;
+    transition:
+      transform 0.25s cubic-bezier(0.34, 1.25, 0.64, 1),
+      box-shadow 0.25s ease;
   }
 
   .account-3d-card:hover {
@@ -1198,7 +1651,9 @@
 
   :global([data-theme="light"]) .account-logo-box {
     background: #ffffff;
-    box-shadow: 2px 3px 8px rgba(161, 70, 70, 0.12), -2px -2px 6px rgba(255, 255, 255, 0.95);
+    box-shadow:
+      2px 3px 8px rgba(161, 70, 70, 0.12),
+      -2px -2px 6px rgba(255, 255, 255, 0.95);
   }
 
   .logo-img {
@@ -1329,7 +1784,11 @@
 
   .preset-chip.selected {
     border-color: var(--palette-coral);
-    background: linear-gradient(90deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.1));
+    background: linear-gradient(
+      90deg,
+      rgba(218, 101, 86, 0.2),
+      rgba(235, 137, 91, 0.1)
+    );
     color: var(--palette-coral);
   }
 
@@ -1369,7 +1828,13 @@
   }
 
   @keyframes iconPulse {
-    from { transform: scale(0.9); opacity: 0.7; }
-    to { transform: scale(1.15); opacity: 1; }
+    from {
+      transform: scale(0.9);
+      opacity: 0.7;
+    }
+    to {
+      transform: scale(1.15);
+      opacity: 1;
+    }
   }
 </style>

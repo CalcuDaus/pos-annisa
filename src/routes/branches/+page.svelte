@@ -32,7 +32,7 @@
     EyeOff,
     Plus
   } from "lucide-svelte";
-  import { api } from "$lib/api";
+  import { api, API_URL } from "$lib/api";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch, type Branch } from "$lib/stores/branch.svelte";
   import { alertSuccess, alertError, alertWarning, confirmDialog } from "$lib/swal";
@@ -330,7 +330,7 @@
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`http://localhost:3001/api/v1/accounts/${acc.id}?force=true&role=owner`, {
+      const res = await fetch(`${API_URL}/api/v1/accounts/${acc.id}?force=true&role=owner`, {
         method: "DELETE",
         headers: {
           "x-user-role": "owner"
