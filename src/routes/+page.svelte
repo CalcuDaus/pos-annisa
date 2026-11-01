@@ -13,123 +13,243 @@
     Coins,
     Receipt,
     ChevronRight,
+    ChevronLeft,
     Coffee,
     ShoppingBag,
     Layers,
     Home,
     Plus,
     Settings,
-    CreditCard
+    CreditCard,
+    Building2,
+    CheckCircle2,
+    History,
+    Send,
+    X,
+    Filter,
+    ExternalLink,
+    Landmark,
+    Store,
+    Globe
   } from "lucide-svelte";
   import { api } from "$lib/api";
+  import { auth } from "$lib/stores/auth.svelte";
+  import { branch } from "$lib/stores/branch.svelte";
 
   // State Management
   let loading = $state(true);
   let activeTab = $state<"income" | "outcome">("income");
   let selectedPeriod = $state<"today" | "7d" | "30d">("30d");
-  let activeAccountIndex = $state(0);
-  let selectedCategoryIndex = $state(1); // Default to 25% category
+  let selectedCategoryIndex = $state(0);
 
-  // Accounts Data for Card Slider
-  const accounts = [
-    {
-      id: 1,
-      name: "Kas Toko (Laci Kasir)",
-      type: "CASH",
-      cardNumber: "5303 6084 2402 3649",
-      balance: 8450000,
-      targetLimit: 10000000,
-      expiry: "09/28",
-      color: "linear-gradient(135deg, #a14646 0%, #da6556 100%)"
-    },
-    {
-      id: 2,
-      name: "SeaBank Bisnis",
-      type: "BANK DIGITAL",
-      cardNumber: "4112 8820 9104 5518",
-      balance: 6200000,
-      targetLimit: 10000000,
-      expiry: "12/27",
-      color: "linear-gradient(135deg, #da6556 0%, #eb895b 100%)"
-    },
-    {
-      id: 3,
-      name: "BCA Operasional",
-      type: "BANK",
-      cardNumber: "8220 4409 1193 8472",
-      balance: 3500000,
-      targetLimit: 5000000,
-      expiry: "05/29",
-      color: "linear-gradient(135deg, #eb895b 0%, #fdb773 100%)"
-    },
-    {
-      id: 4,
-      name: "DANA Merchant",
-      type: "E-WALLET",
-      cardNumber: "0812 8890 2314 9021",
-      balance: 1350000,
-      targetLimit: 2000000,
-      expiry: "11/26",
-      color: "linear-gradient(135deg, #a14646 0%, #eb895b 100%)"
-    }
-  ];
+  // Accounts state from Database (2 columns x 2 rows = 4 per page)
+  let accounts = $state<any[]>([]);
+  let accountPage = $state(1);
+  const accountsPerPage = 4; // 2x2 grid
+  let accountFilter = $state<"all" | "active">("all");
 
-  let currentCard = $derived(accounts[activeAccountIndex]);
-  let totalBalance = $derived(accounts.reduce((acc, a) => acc + a.balance, 0));
-
-  // Category Breakdown Data (Income vs Outcome)
-  const breakdownData = {
-    income: [
-      { name: "Penjualan Toko (Ritel)", pct: 45, amount: 11250000, icon: ShoppingBag, color: "#da6556" },
-      { name: "Jasa Tarik & Setor Tunai", pct: 25, amount: 4850000, icon: Coins, color: "#eb895b" }, // Highlighted 25% like screenshot
-      { name: "Fee Pertukaran Saldo", pct: 18, amount: 3200000, icon: ArrowLeftRight, color: "#fdb773" },
-      { name: "Pelunasan Hutang & Kasir", pct: 12, amount: 2150000, icon: Coffee, color: "#a14646" }
-    ],
-    outcome: [
-      { name: "Belanja Stok Produk", pct: 50, amount: 6500000, icon: ShoppingBag, color: "#a14646" },
-      { name: "Biaya Transfer Antar Bank", pct: 25, amount: 2100000, icon: ArrowLeftRight, color: "#da6556" }, // Highlighted 25%
-      { name: "Operasional & Utilitas", pct: 15, amount: 1250000, icon: Receipt, color: "#eb895b" },
-      { name: "Penarikan Titipan Pelanggan", pct: 10, amount: 850000, icon: PiggyBank, color: "#fdb773" }
-    ]
-  };
-
-  let currentBreakdown = $derived(breakdownData[activeTab]);
-  let selectedCategory = $derived(currentBreakdown[selectedCategoryIndex] || currentBreakdown[0]);
-
-  // Weekly Cash Flow Bar Chart Data
-  const weeklyData = [
-    { day: "Sen", in: 3400000, out: 1200000, heightIn: 68, heightOut: 24 },
-    { day: "Sel", in: 4100000, out: 1800000, heightIn: 82, heightOut: 36 },
-    { day: "Rab", in: 2800000, out: 950000, heightIn: 56, heightOut: 19 },
-    { day: "Kam", in: 3900000, out: 1500000, heightIn: 78, heightOut: 30 },
-    { day: "Jum", in: 4800000, out: 2100000, heightIn: 95, heightOut: 42 },
-    { day: "Sab", in: 5200000, out: 2400000, heightIn: 100, heightOut: 48 },
-    { day: "Min", in: 3100000, out: 1100000, heightIn: 62, heightOut: 22 }
-  ];
-
-  let reconcileData = $state<any[]>([]);
+  // Mutations modal state for quick inspection
+  let selectedAccount = $state<any>(null);
+  let accountMutations = $state<any[]>([]);
+  let loadingMutations = $state(false);
+  let showMutationsModal = $state(false);
 
   function formatRp(val: number) {
     return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
   }
 
+  function getAccountType(name: string): { label: string; color: string; icon: any } {
+    const lower = (name || "").toLowerCase();
+    if (lower.includes("kas") || lower.includes("tunai") || lower.includes("laci")) {
+      return { label: "Kas Tunai", color: "var(--palette-coral)", icon: Coins };
+    }
+    if (lower.includes("dana") || lower.includes("gopay") || lower.includes("ovo") || lower.includes("shopeepay")) {
+      return { label: "E-Wallet", color: "var(--palette-peach)", icon: Wallet };
+    }
+    if (lower.includes("seabank") || lower.includes("jago") || lower.includes("neo") || lower.includes("blu")) {
+      return { label: "Bank Digital", color: "var(--palette-apricot)", icon: CreditCard };
+    }
+    return { label: "Bank Konvensional", color: "var(--palette-rust)", icon: Building2 };
+  }
+
+  // Filtered & Paginated Accounts (2x2 = 4 per page)
+  let filteredAccounts = $derived(
+    accounts.filter((a) => accountFilter === "all" ? true : a.is_active)
+  );
+  let totalAccountPages = $derived(Math.max(1, Math.ceil(filteredAccounts.length / accountsPerPage)));
+  let paginatedAccounts = $derived(
+    filteredAccounts.slice((accountPage - 1) * accountsPerPage, accountPage * accountsPerPage)
+  );
+  let totalBalance = $derived(
+    accounts.filter((a) => a.is_active).reduce((sum, a) => sum + Number(a.balance || 0), 0)
+  );
+  let activeAccountsCount = $derived(accounts.filter((a) => a.is_active).length);
+
+  // Dynamic Summary & Statistics State from API
+  let dashboardSummary = $state<{
+    totalMoney: number;
+    totalDeposits: number;
+    inflow: number;
+    outflow: number;
+    surplus: number;
+    dailyAverage: number;
+    breakdown: {
+      income: any[];
+      outcome: any[];
+    };
+    branchBreakdown: any[];
+  }>({
+    totalMoney: 0,
+    totalDeposits: 0,
+    inflow: 0,
+    outflow: 0,
+    surplus: 0,
+    dailyAverage: 0,
+    breakdown: {
+      income: [
+        { id: "inc-1", name: "Penjualan Toko (Ritel)", pct: 0, amount: 0, color: "#da6556" },
+        { id: "inc-2", name: "Jasa Tarik & Setor Tunai", pct: 0, amount: 0, color: "#eb895b" },
+        { id: "inc-3", name: "Fee Pertukaran Saldo", pct: 0, amount: 0, color: "#fdb773" },
+        { id: "inc-4", name: "Pemasukan Lainnya", pct: 0, amount: 0, color: "#a14646" }
+      ],
+      outcome: [
+        { id: "out-1", name: "Belanja Stok Produk", pct: 0, amount: 0, color: "#a14646" },
+        { id: "out-2", name: "Operasional & Utilitas", pct: 0, amount: 0, color: "#eb895b" },
+        { id: "out-3", name: "Biaya Transfer & Admin", pct: 0, amount: 0, color: "#da6556" },
+        { id: "out-4", name: "Pengeluaran Kasir Lainnya", pct: 0, amount: 0, color: "#fdb773" }
+      ]
+    },
+    branchBreakdown: []
+  });
+
+  function getCategoryIcon(name: string) {
+    const lower = (name || "").toLowerCase();
+    if (lower.includes("ritel") || lower.includes("produk") || lower.includes("belanja") || lower.includes("stok")) return ShoppingBag;
+    if (lower.includes("tarik") || lower.includes("setor") || lower.includes("tunai")) return Coins;
+    if (lower.includes("fee") || lower.includes("transfer") || lower.includes("saldo")) return ArrowLeftRight;
+    if (lower.includes("operasional") || lower.includes("utilitas")) return Receipt;
+    if (lower.includes("titipan") || lower.includes("kasir")) return PiggyBank;
+    return Coffee;
+  }
+
+  let currentBreakdown = $derived(
+    (dashboardSummary.breakdown?.[activeTab] || []).map((item) => ({
+      ...item,
+      icon: getCategoryIcon(item.name)
+    }))
+  );
+  let selectedCategory = $derived(currentBreakdown[selectedCategoryIndex] || currentBreakdown[0] || { name: "", pct: 0, amount: 0 });
+  let totalBreakdownAmount = $derived(currentBreakdown.reduce((s, i) => s + Number(i.amount || 0), 0));
+
+  // Donut geometry constants:
+  const DONUT_RADIUS = 88;
+  const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
+  const DONUT_GAP = 5;
+
+  let donutSlices = $derived.by(() => {
+    if (totalBreakdownAmount === 0) return [];
+    let currentOffset = 0;
+    return currentBreakdown.filter(item => item.pct > 0).map((item, idx) => {
+      const sliceLength = (item.pct / 100) * DONUT_CIRCUMFERENCE;
+      const activeLength = Math.max(0, sliceLength - DONUT_GAP);
+      const dashArray = `${activeLength} ${DONUT_CIRCUMFERENCE - activeLength}`;
+      const dashOffset = -currentOffset;
+      currentOffset += sliceLength;
+      return {
+        ...item,
+        dashArray,
+        dashOffset,
+      };
+    });
+  });
+
+  // Weekly Cash Flow Bar Chart Data (Sen - Min)
+  const defaultDays = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+  let weeklyData = $derived.by(() => {
+    return defaultDays.map((day) => ({
+      day,
+      in: 0,
+      out: 0,
+      heightIn: 0,
+      heightOut: 0
+    }));
+  });
+
   async function loadData() {
     loading = true;
     try {
-      const recRes = await api.api.v1.dashboard.reconcile.get();
-      if (recRes.data?.success && recRes.data.data) {
-        reconcileData = recRes.data.data;
+      const queryParam: any = { all: "true" };
+      if (branch.activeBranchId && branch.activeBranchId !== "all") {
+        queryParam.branchId = branch.activeBranchId;
+      }
+      
+      const sumParam: any = { period: selectedPeriod };
+      if (branch.activeBranchId && branch.activeBranchId !== "all") {
+        sumParam.branchId = branch.activeBranchId;
+      }
+
+      const [accRes, sumRes] = await Promise.all([
+        (api.api.v1.accounts as any).get({ query: queryParam }),
+        (api.api.v1.dashboard.summary as any).get({ query: sumParam })
+      ]);
+
+      if (accRes.data?.success && Array.isArray(accRes.data.data)) {
+        accounts = accRes.data.data;
+      } else {
+        accounts = [];
+      }
+
+      if (sumRes.data?.success && sumRes.data.data) {
+        dashboardSummary = sumRes.data.data;
       }
     } catch (e) {
-      console.error("Failed to load dashboard data:", e);
+      console.error("Gagal mengambil data dashboard:", e);
+      accounts = [];
     } finally {
       loading = false;
     }
   }
 
+  $effect(() => {
+    // Automatically re-fetch accounts and dashboard statistics when branch or period changes
+    const _b = branch.activeBranchId;
+    const _p = selectedPeriod;
+    loadData();
+  });
+
+  async function openMutations(acc: any) {
+    selectedAccount = acc;
+    loadingMutations = true;
+    showMutationsModal = true;
+    try {
+      const res = await api.api.v1.accounts({ id: acc.id }).get();
+      if (res.data?.success && res.data.data) {
+        accountMutations = res.data.data.recent_mutations || [];
+      } else {
+        accountMutations = [];
+      }
+    } catch (e) {
+      accountMutations = [];
+    } finally {
+      loadingMutations = false;
+    }
+  }
+
   function toggleIncomeOutcome() {
     activeTab = activeTab === "income" ? "outcome" : "income";
-    selectedCategoryIndex = 1; // Default to the 25% slice
+    selectedCategoryIndex = 0;
+  }
+
+  function nextPage() {
+    if (accountPage < totalAccountPages) {
+      accountPage++;
+    }
+  }
+
+  function prevPage() {
+    if (accountPage > 1) {
+      accountPage--;
+    }
   }
 
   onMount(() => {
@@ -141,304 +261,395 @@
   <!-- TOP HEADER & CONTROLS -->
   <div class="header-bar">
     <div>
-      <h1 class="page-title">Dashboard & Statistik Finansial</h1>
+      <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+        <h1 class="page-title">Dashboard & Statistik Finansial</h1>
+        {#if branch.activeBranchId === 'all'}
+          <span class="badge" style="background: rgba(235, 137, 91, 0.2); color: #d97706; font-size: 0.72rem; font-weight: 800; border: 1px solid rgba(235, 137, 91, 0.4); padding: 0.2rem 0.6rem; display: inline-flex; align-items: center; gap: 0.35rem;">
+            <Globe size={13} />
+            <span>Semua Cabang (Konsolidasi)</span>
+          </span>
+        {:else}
+          <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #059669; font-size: 0.72rem; font-weight: 800; border: 1px solid rgba(16, 185, 129, 0.3); padding: 0.2rem 0.6rem; display: inline-flex; align-items: center; gap: 0.35rem;">
+            <Store size={13} />
+            <span>{branch.activeBranchName}</span>
+          </span>
+        {/if}
+      </div>
       <p class="page-subtitle">Pantauan likuiditas kas, analisis arus kas interaktif, dan mutasi akun.</p>
     </div>
     
     <div style="display: flex; gap: 0.85rem; align-items: center;">
-      <button class="btn btn-outline neo-pill" onclick={loadData}>
+      <button class="btn btn-outline" onclick={loadData} title="Muat ulang data terbaru">
         <RefreshCw size={15} /> Refresh
       </button>
-      <a href="/pos" class="btn btn-primary neo-btn-primary">
+      <a href="/pos" class="btn btn-primary">
         <ShoppingCart size={17} /> Buka Kasir POS
       </a>
     </div>
   </div>
 
-  <!-- MAIN NEUMORPHIC 2-COLUMN GRID -->
+  <!-- ============================================== -->
+  <!-- MAIN 2-COLUMN GRID (KIRI: REKENING, KANAN: STATISTIK) -->
+  <!-- ============================================== -->
   <div class="neo-main-grid">
     <!-- ============================================== -->
-    <!-- LEFT PANEL: NEUMORPHIC ACCOUNT CARD & BALANCE -->
+    <!-- LEFT PANEL: REKENING & KAS (2x2 GRID COMPACT)   -->
     <!-- ============================================== -->
-    <div class="neo-card neo-card-panel">
-      <!-- Top Title inside panel -->
+    <div class="card neo-card-panel">
+      <!-- Panel Header -->
       <div class="panel-header">
-        <span class="panel-eyebrow">AKUN & LIKUIDITAS</span>
-        <span class="badge badge-primary">{currentCard.type}</span>
-      </div>
+        <div>
+          <div style="display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.2rem;">
+            <span class="panel-eyebrow">AKUN & LIKUIDITAS</span>
+          </div>
+          <p class="text-xs text-muted">
+            Total Kas: <strong class="font-mono text-primary">{formatRp(totalBalance)}</strong>
+          </p>
+        </div>
 
-      <!-- 3D NEUMORPHIC EMBOSSED CARD (HRTBT STYLE) -->
-      <div class="bank-card-container">
-        <div class="bank-card">
-          <!-- Top Row: Brand & EMV Chip -->
-          <div class="card-top">
-            <span class="card-brand">ANNISA <em>PAY</em></span>
-            
-            <!-- Etched Metallic EMV Chip -->
-            <div class="emv-chip">
-              <div class="chip-line horizontal"></div>
-              <div class="chip-line vertical"></div>
-              <div class="chip-center"></div>
-            </div>
+        <!-- Controls: Filter & Pagination -->
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+          <!-- Filter All / Active -->
+          <div class="compact-filter-group">
+            <button 
+              type="button" 
+              class="compact-filter-btn" 
+              class:active={accountFilter === 'all'}
+              onclick={() => { accountFilter = 'all'; accountPage = 1; }}
+            >
+              Semua
+            </button>
+            <button 
+              type="button" 
+              class="compact-filter-btn" 
+              class:active={accountFilter === 'active'}
+              onclick={() => { accountFilter = 'active'; accountPage = 1; }}
+            >
+              Aktif ({activeAccountsCount})
+            </button>
           </div>
 
-          <!-- Account Name -->
-          <div class="card-account-name">{currentCard.name}</div>
-
-          <!-- Card Number -->
-          <div class="card-number font-mono">{currentCard.cardNumber}</div>
-
-          <!-- Bottom Row: Holographic Wave & Expiry/Logo -->
-          <div class="card-bottom">
-            <!-- Holographic Iridescent Wave Accent -->
-            <div class="holographic-wave">
-              <svg viewBox="0 0 100 45" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="holoGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#a14646" stop-opacity="0.9" />
-                    <stop offset="35%" stop-color="#da6556" stop-opacity="0.85" />
-                    <stop offset="70%" stop-color="#eb895b" stop-opacity="0.85" />
-                    <stop offset="100%" stop-color="#fdb773" stop-opacity="0.9" />
-                  </linearGradient>
-                </defs>
-                <path d="M0,25 C30,10 60,35 100,15 L100,45 L0,45 Z" fill="url(#holoGradient)" />
-                <path d="M0,32 C40,20 70,38 100,28" fill="none" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" />
-              </svg>
+          <!-- Pagination Arrows -->
+          {#if totalAccountPages > 1}
+            <div class="compact-pagination-box">
+              <button 
+                type="button" 
+                class="compact-arrow-btn" 
+                onclick={prevPage} 
+                disabled={accountPage === 1}
+                aria-label="Sebelumnya"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span class="compact-page-text font-mono">
+                {accountPage}/{totalAccountPages}
+              </span>
+              <button 
+                type="button" 
+                class="compact-arrow-btn" 
+                onclick={nextPage} 
+                disabled={accountPage === totalAccountPages}
+                aria-label="Berikutnya"
+              >
+                <ChevronRight size={14} />
+              </button>
             </div>
+          {/if}
+        </div>
+      </div>
 
-            <div class="card-details">
-              <span class="card-label">EXP</span>
-              <span class="card-expiry font-mono">{currentCard.expiry}</span>
-              <!-- Interlocking circles logo -->
-              <div class="interlock-logo">
-                <span class="circle c1"></span>
-                <span class="circle c2"></span>
+      <!-- 2 KOLOM x 2 BARIS COMPACT CARDS: HANYA LOGO, NAMA REKENING & SALDO -->
+      {#if loading}
+        <div class="loading-state-box">
+          <p class="text-muted text-xs">Memuat data rekening...</p>
+        </div>
+      {:else if filteredAccounts.length === 0}
+        <div class="loading-state-box">
+          <p class="text-muted text-xs">Tidak ada rekening yang sesuai.</p>
+        </div>
+      {:else}
+        <div class="accounts-2x2-grid">
+          {#each paginatedAccounts as acc (acc.id)}
+            {@const typeInfo = getAccountType(acc.account_name)}
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div 
+              class="compact-acc-card" 
+              onclick={() => openMutations(acc)}
+              title="Klik untuk mutasi {acc.account_name}"
+            >
+              <!-- Logo Rekening -->
+              <div class="compact-acc-logo">
+                {#if acc.image_url}
+                  <img 
+                    src={acc.image_url} 
+                    alt={acc.account_name} 
+                    class="compact-acc-img"
+                    onerror={(e) => {
+                      const img = e.currentTarget as HTMLImageElement;
+                      img.style.display = 'none';
+                      img.parentElement?.classList.add('fallback-frame');
+                    }}
+                  />
+                {:else}
+                  <typeInfo.icon size={18} style="color: {typeInfo.color};" />
+                {/if}
+              </div>
+
+              <!-- Nama Rekening & Saldo -->
+              <div class="compact-acc-details">
+                <h4 class="compact-acc-name" title={acc.account_name}>{acc.account_name}</h4>
+                <div class="compact-acc-balance font-mono">
+                  {formatRp(acc.balance)}
+                </div>
               </div>
             </div>
-          </div>
+          {/each}
         </div>
+      {/if}
+
+      <!-- Slider Dots & Link to Accounts Master -->
+      <div class="accounts-slider-bar">
+        {#if totalAccountPages > 1}
+          <div class="slider-dots-row">
+            {#each Array(totalAccountPages) as _, idx}
+              <button 
+                type="button" 
+                class="slider-dot-btn" 
+                class:active={accountPage === idx + 1}
+                onclick={() => accountPage = idx + 1}
+                aria-label="Pindah halaman {idx + 1}"
+              ></button>
+            {/each}
+          </div>
+        {:else}
+          <span class="text-xs text-muted font-mono">{filteredAccounts.length} Rekening Terdaftar</span>
+        {/if}
+
+        <a href="/accounts" class="btn btn-outline btn-sm" style="font-size: 0.72rem; padding: 0.2rem 0.55rem;">
+          Master Rekening &rarr;
+        </a>
       </div>
 
-      <!-- PAGINATION DOTS (ACCOUNT SWITCHER) -->
-      <div class="card-pagination">
-        {#each accounts as acc, i}
-          <button 
-            type="button"
-            class="dot-indicator" 
-            class:active={activeAccountIndex === i}
-            onclick={() => activeAccountIndex = i}
-            title={acc.name}
-            aria-label="Pilih akun {acc.name}"
-          ></button>
-        {/each}
-      </div>
-
-      <!-- BALANCE & CREDIT/TARGET LIMIT SECTION -->
-      <div class="balance-section">
-        <div class="balance-header">
-          <div>
-            <span class="balance-label">Total Saldo Kas & Bank</span>
-            <h2 class="balance-amount font-mono">{formatRp(totalBalance)}</h2>
-          </div>
-          <div class="account-specific-balance">
-            <span class="text-xs text-muted">Saldo Akun Ini:</span>
-            <strong class="font-mono text-primary" style="font-size: 1.05rem;">{formatRp(currentCard.balance)}</strong>
-          </div>
+      <!-- SISA AREA: CARD STATISTIK RINGKASAN LIKUIDITAS -->
+      <div class="left-panel-stat-section">
+        <div class="stat-section-header">
+          <span class="panel-eyebrow">STATISTIK KAS & LIKUIDITAS</span>
+          <span class="text-xs text-muted font-mono">Bulan Berjalan</span>
         </div>
 
-        <!-- Neumorphic Sunken Groove Progress Bar -->
-        <div class="neo-progress-container">
-          <div class="neo-progress-bar">
-            <div 
-              class="neo-progress-fill" 
-              style="width: {Math.min(100, Math.round((currentCard.balance / currentCard.targetLimit) * 100))}%;"
-            ></div>
+        <div class="stat-metric-grid">
+          <!-- Metric 1: Total Likuiditas Aktif -->
+          <div class="stat-metric-card">
+            <div class="stat-metric-top">
+              <span class="stat-metric-label">Total Likuiditas</span>
+              <div class="stat-metric-icon" style="color: var(--palette-coral); background: rgba(218, 101, 86, 0.12);">
+                <Wallet size={14} />
+              </div>
+            </div>
+            <div class="stat-metric-val font-mono">{formatRp(totalBalance)}</div>
+            <div class="stat-metric-sub text-success">
+              <CheckCircle2 size={11} /> {activeAccountsCount} Akun Siap Pakai
+            </div>
           </div>
-          <div class="progress-labels font-mono">
-            <span>Target Likuiditas:</span>
-            <span>{formatRp(currentCard.balance)} / {formatRp(currentCard.targetLimit)} ({Math.round((currentCard.balance / currentCard.targetLimit) * 100)}%)</span>
+
+          <!-- Metric 2: Estimasi Pemasukan -->
+          <div class="stat-metric-card">
+            <div class="stat-metric-top">
+              <span class="stat-metric-label">Arus Masuk</span>
+              <div class="stat-metric-icon text-success" style="background: rgba(34, 197, 94, 0.12);">
+                <ArrowUpRight size={14} />
+              </div>
+            </div>
+            <div class="stat-metric-val font-mono text-success">
+              +{formatRp(dashboardSummary.inflow)}
+            </div>
+            <div class="stat-metric-sub text-muted">
+              {dashboardSummary.inflow > 0 ? 'Penjualan & fee kasir' : '0 transaksi masuk'}
+            </div>
+          </div>
+
+          <!-- Metric 3: Estimasi Pengeluaran -->
+          <div class="stat-metric-card">
+            <div class="stat-metric-top">
+              <span class="stat-metric-label">Arus Keluar</span>
+              <div class="stat-metric-icon text-danger" style="background: rgba(239, 68, 68, 0.12);">
+                <ArrowDownRight size={14} />
+              </div>
+            </div>
+            <div class="stat-metric-val font-mono text-danger">
+              -{formatRp(dashboardSummary.outflow)}
+            </div>
+            <div class="stat-metric-sub text-muted">
+              {dashboardSummary.outflow > 0 ? 'Stok & operasional' : '0 pengeluaran toko'}
+            </div>
+          </div>
+
+          <!-- Metric 4: Net Surplus / Cashflow -->
+          <div class="stat-metric-card">
+            <div class="stat-metric-top">
+              <span class="stat-metric-label">Surplus Kas</span>
+              <div class="stat-metric-icon" style="color: var(--palette-peach); background: rgba(235, 137, 91, 0.12);">
+                <TrendingUp size={14} />
+              </div>
+            </div>
+            <div class="stat-metric-val font-mono" style="color: var(--palette-coral);">
+              {dashboardSummary.surplus >= 0 ? '+' : ''}{formatRp(dashboardSummary.surplus)}
+            </div>
+            <div class="stat-metric-sub {dashboardSummary.surplus >= 0 ? 'text-success' : 'text-danger'}">
+              {dashboardSummary.surplus === 0 ? 'Arus kas seimbang' : (dashboardSummary.surplus > 0 ? 'Margin likuiditas positif' : 'Defisit operasional')}
+            </div>
           </div>
         </div>
       </div>
     </div>
 
     <!-- ============================================== -->
-    <!-- RIGHT PANEL: NEUMORPHIC STATISTIC & 3D CHART  -->
+    <!-- RIGHT PANEL: STATISTIK & DONUT CHART           -->
     <!-- ============================================== -->
-    <div class="neo-card neo-card-panel">
-      <!-- Header bar with "Statistic" & Period pill -->
-      <div class="stat-header">
-        <div class="title-with-pill">
-          <button class="icon-toggle-pill" aria-label="Toggle Navigation">
-            <span class="pill-dot"></span>
-            <Layers size={15} />
-          </button>
-          <h2 class="stat-title">Statistic</h2>
-        </div>
-
-        <!-- Period Pill Filter -->
-        <div class="period-pill">
-          <span class="period-label">Period:</span>
-          <select bind:value={selectedPeriod} class="period-select">
-            <option value="today">Today (Hari Ini)</option>
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-          </select>
-          <ChevronRight size={14} class="period-chevron" />
-        </div>
-      </div>
-
-      <!-- 3D NEUMORPHIC CIRCULAR WHEEL / DONUT CHART -->
-      <div class="wheel-chart-wrapper">
-        <div class="wheel-container">
-          <!-- Background Neumorphic Ring with Carved Wedges -->
-          <svg class="wheel-svg" viewBox="0 0 280 280">
-            <defs>
-              <!-- Warm Peach Slice Gradient matching screenshot -->
-              <linearGradient id="activeSliceGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#eb895b" />
-                <stop offset="100%" stop-color="#da6556" />
-              </linearGradient>
-
-              <!-- Center Knob Red/Coral Gradient -->
-              <radialGradient id="centerKnobGradient" cx="40%" cy="40%" r="65%">
-                <stop offset="0%" stop-color="#da6556" />
-                <stop offset="60%" stop-color="#a14646" />
-                <stop offset="100%" stop-color="#802e2e" />
-              </radialGradient>
-
-              <!-- Slice Drop Shadow Filter -->
-              <filter id="sliceShadow" x="-20%" y="-20%" width="150%" height="150%">
-                <feDropShadow dx="3" dy="5" stdDeviation="6" flood-color="rgba(218, 101, 86, 0.45)" />
-              </filter>
-            </defs>
-
-            <!-- Base Carved Track (Wedges) -->
-            <!-- Wedge 1 (Top Right) -->
-            <path 
-              d="M 140 30 A 110 110 0 0 1 245 120 L 205 125 A 70 70 0 0 0 140 70 Z" 
-              class="carved-wedge" 
-            />
-
-            <!-- Wedge 2 (Bottom Right) -->
-            <path 
-              d="M 245 135 A 110 110 0 0 1 180 240 L 165 200 A 70 70 0 0 0 205 138 Z" 
-              class="carved-wedge" 
-            />
-
-            <!-- Wedge 3 (Top Left) -->
-            <path 
-              d="M 65 85 A 110 110 0 0 1 125 32 L 130 72 A 70 70 0 0 0 90 105 Z" 
-              class="carved-wedge" 
-            />
-
-            <!-- Wedge 4 / ACTIVE HIGHLIGHTED 25% SLICE (Bottom Left - EXACTLY LIKE SCREENSHOT) -->
-            <g class="active-slice-group" filter="url(#sliceShadow)">
-              <!-- Sliced 3D embossed path -->
-              <path 
-                d="M 38 155 A 110 110 0 0 0 135 248 L 137 208 A 70 70 0 0 1 75 148 Z" 
-                fill="url(#activeSliceGradient)"
-                class="active-slice-path"
-              />
-              <!-- Stamped Text "25%" rotated along the slice -->
-              <text 
-                x="85" 
-                y="195" 
-                transform="rotate(-40, 85, 195)" 
-                fill="#ffffff" 
-                font-family="var(--font-sans)" 
-                font-weight="800" 
-                font-size="14" 
-                letter-spacing="0.05em"
-                text-anchor="middle"
-              >
-                {selectedCategory.pct}%
-              </text>
-            </g>
-
-            <!-- Center Recessed Well -->
-            <circle cx="140" cy="140" r="48" class="center-well" />
-          </svg>
-
-          <!-- INTERACTIVE 3D CENTER KNOB BUTTON -->
-          <button 
-            type="button" 
-            class="center-knob-btn" 
-            onclick={toggleIncomeOutcome}
-            title="Klik untuk ganti Pemasukan / Pengeluaran"
-            aria-label="Ganti Pemasukan atau Pengeluaran"
-          >
-            <!-- Circular Stamped Text -->
-            <span class="circular-label">
-              {activeTab === 'income' ? 'INCOME • MASUK' : 'OUTCOME • KELUAR'}
-            </span>
-
-            <!-- Inner Embossed Red/Coral Center -->
-            <div class="inner-knob">
-              {#if activeTab === 'income'}
-                <ArrowUpRight size={22} class="knob-arrow" />
-              {:else}
-                <ArrowDownRight size={22} class="knob-arrow" />
-              {/if}
-            </div>
-          </button>
-        </div>
-      </div>
-
-      <!-- STATISTIC BREAKDOWN ITEM (RESTAURANTS 25% $1593 STYLE) -->
-      <div class="breakdown-list">
-        {#each currentBreakdown as item, idx}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div 
-            class="stat-breakdown-card" 
-            class:is-selected={selectedCategoryIndex === idx}
-            onclick={() => selectedCategoryIndex = idx}
-          >
-            <!-- Left Icon -->
-            <div class="breakdown-icon-wrap" style="color: {item.color};">
-              <item.icon size={18} />
-            </div>
-
-            <!-- Middle Info -->
-            <div class="breakdown-info">
-              <strong class="category-name">{item.name}</strong>
-              <span class="category-sub">Kontribusi Arus {activeTab === 'income' ? 'Masuk' : 'Keluar'}</span>
-            </div>
-
-            <!-- Right Percentage & Amount -->
-            <div class="breakdown-val">
-              <span class="pct-badge">{item.pct}%</span>
-              <span class="amount-val font-mono">{formatRp(item.amount)}</span>
+    <div class="card neo-card-panel" style="justify-content: space-between;">
+      <div>
+        <!-- Header bar with "Statistic" & Period pill -->
+        <div class="stat-header">
+          <div class="title-with-pill">
+            <button class="icon-toggle-pill" aria-label="Toggle Navigation">
+              <span class="pill-dot"></span>
+              <Layers size={15} />
+            </button>
+            <div>
+              <h2 class="stat-title">Statistic</h2>
+              <span class="text-xs text-muted">Diagram proporsi keuangan toko</span>
             </div>
           </div>
-        {/each}
-      </div>
 
-      <!-- BOTTOM ACTION DOCK (4 TACTILE BUTTONS) -->
-      <div class="neo-action-dock">
-        <a href="/" class="dock-btn active" title="Dashboard">
-          <Home size={18} />
-        </a>
-        <a href="/pos" class="dock-btn highlight" title="Kasir POS Baru">
-          <Plus size={20} />
-        </a>
-        <a href="/transfers" class="dock-btn" title="Transfer & Mutasi">
-          <CreditCard size={18} />
-        </a>
-        <a href="/categories" class="dock-btn" title="Pengaturan & Kategori">
-          <Settings size={18} />
-        </a>
+          <!-- Period Pill Filter -->
+          <div class="period-pill">
+            <span class="period-label">Period:</span>
+            <select bind:value={selectedPeriod} class="period-select">
+              <option value="today">Today (Hari Ini)</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+            </select>
+            <ChevronRight size={14} class="period-chevron" />
+          </div>
+        </div>
+
+        <!-- MATHEMATICALLY ACCURATE SVG DONUT CHART -->
+        <div class="wheel-chart-wrapper">
+          <div class="wheel-container">
+            <svg class="wheel-svg" viewBox="0 0 280 280">
+              <defs>
+                <filter id="donutShadow" x="-20%" y="-20%" width="140%" height="140%">
+                  <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="rgba(0, 0, 0, 0.35)" />
+                </filter>
+              </defs>
+
+              <!-- Background Track Groove -->
+              <circle 
+                cx="140" 
+                cy="140" 
+                r={DONUT_RADIUS} 
+                fill="none" 
+                stroke="var(--bg-input)" 
+                stroke-width="22" 
+                opacity="0.8"
+              />
+
+              <!-- Synchronized Slices -->
+              <g transform="rotate(-90 140 140)" filter="url(#donutShadow)">
+                {#each donutSlices as slice, idx}
+                  <circle 
+                    cx="140" 
+                    cy="140" 
+                    r={DONUT_RADIUS} 
+                    fill="none" 
+                    stroke={slice.color} 
+                    stroke-width={selectedCategoryIndex === idx ? "28" : "20"} 
+                    stroke-dasharray={slice.dashArray} 
+                    stroke-dashoffset={slice.dashOffset} 
+                    stroke-linecap="round"
+                    class="donut-segment" 
+                    class:is-active={selectedCategoryIndex === idx}
+                    onclick={() => selectedCategoryIndex = idx}
+                  />
+                {/each}
+              </g>
+
+              <!-- Center Recessed Well -->
+              <circle cx="140" cy="140" r="60" class="center-well" />
+            </svg>
+
+            <!-- INTERACTIVE 3D CENTER KNOB BUTTON -->
+            <button 
+              type="button" 
+              class="center-knob-btn" 
+              onclick={toggleIncomeOutcome}
+              title="Klik untuk ganti Pemasukan / Pengeluaran"
+              aria-label="Ganti Pemasukan atau Pengeluaran"
+            >
+              <span class="circular-label">
+                {activeTab === 'income' ? 'INCOME • MASUK' : 'OUTCOME • KELUAR'}
+              </span>
+
+              <div class="inner-knob">
+                {#if activeTab === 'income'}
+                  <ArrowUpRight size={20} class="knob-arrow text-success" />
+                {:else}
+                  <ArrowDownRight size={20} class="knob-arrow text-danger" />
+                {/if}
+              </div>
+
+              <div class="knob-detail font-mono">
+                <span class="knob-pct">{totalBreakdownAmount > 0 ? `${selectedCategory.pct}%` : '0%'}</span>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- BREAKDOWN CARDS LIST UNDER DONUT -->
+        <div class="breakdown-list">
+          {#if totalBreakdownAmount === 0}
+            <div style="text-align: center; padding: 0.85rem 1rem; background: var(--bg-input); border-radius: var(--radius-md); margin-bottom: 0.75rem; border: 1px dashed var(--border-color);">
+              <span class="text-xs text-muted" style="display: block;">
+                Belum ada transaksi arus {activeTab === 'income' ? 'masuk' : 'keluar'} pada periode ini.
+              </span>
+            </div>
+          {/if}
+          {#each currentBreakdown as item, idx}
+            <button 
+              type="button"
+              class="stat-breakdown-card" 
+              class:is-selected={selectedCategoryIndex === idx}
+              onclick={() => selectedCategoryIndex = idx}
+            >
+              <div class="breakdown-icon-wrap" style="color: {item.color}; background: {item.color}18;">
+                <item.icon size={16} />
+              </div>
+
+              <div class="breakdown-info">
+                <strong class="category-name">{item.name}</strong>
+                <span class="category-sub">Kontribusi Arus {activeTab === 'income' ? 'Masuk' : 'Keluar'}</span>
+              </div>
+
+              <div class="breakdown-val">
+                <span class="pct-badge" style="background: {item.color}20; color: {item.color};">
+                  {item.pct}%
+                </span>
+                <span class="amount-val font-mono">{formatRp(item.amount)}</span>
+              </div>
+            </button>
+          {/each}
+        </div>
       </div>
     </div>
   </div>
 
   <!-- ============================================== -->
-  <!-- BOTTOM SECTION: WEEKLY CASH FLOW & RECONCILE   -->
+  <!-- SECTION 3: WEEKLY CASH FLOW & QUICK ACTIONS    -->
   <!-- ============================================== -->
   <div class="grid grid-cols-2 gap-4">
     <!-- Weekly Cash Flow Bar Chart -->
-    <div class="neo-card" style="padding: 1.5rem;">
+    <div class="card" style="padding: 1.5rem;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
         <div>
           <h3 style="font-size: 1.15rem; font-weight: 700;">Tren Arus Kas Mingguan</h3>
@@ -459,13 +670,11 @@
         {#each weeklyData as bar}
           <div class="bar-col">
             <div class="track-sunken">
-              <!-- Outflow Bar -->
               <div 
                 class="bar-pill bar-out" 
                 style="height: {bar.heightOut}%;"
                 title="Keluar: {formatRp(bar.out)}"
               ></div>
-              <!-- Inflow Bar -->
               <div 
                 class="bar-pill bar-in" 
                 style="height: {bar.heightIn}%;"
@@ -479,44 +688,124 @@
     </div>
 
     <!-- Quick Operations Summary -->
-    <div class="neo-card" style="padding: 1.5rem; display: flex; flex-direction: column; justify-content: space-between;">
+    <div class="card" style="padding: 1.5rem; display: flex; flex-direction: column; justify-content: space-between;">
       <div>
         <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 0.25rem;">Aksi Cepat Likuiditas</h3>
         <p class="text-xs text-muted" style="margin-bottom: 1.25rem;">Akses instan fitur operasional kasir & pembukuan.</p>
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
-          <a href="/sales-money" class="btn btn-outline" style="padding: 1rem; flex-direction: column; gap: 0.4rem; text-align: center;">
-            <Coins size={22} style="color: var(--palette-coral);" />
-            <strong style="font-size: 0.85rem;">Tarik / Setor Tunai</strong>
-            <span class="text-xs text-muted">Jasa Keuangan Ritel</span>
+          <a href="/pos" class="btn btn-outline" style="padding: 0.85rem; flex-direction: column; gap: 0.35rem; text-align: center;">
+            <ShoppingCart size={20} style="color: var(--palette-coral);" />
+            <strong style="font-size: 0.82rem;">Kasir POS</strong>
+            <span class="text-xs text-muted">Penjualan Toko</span>
           </a>
 
-          <a href="/exchanges" class="btn btn-outline" style="padding: 1rem; flex-direction: column; gap: 0.4rem; text-align: center;">
-            <ArrowLeftRight size={22} style="color: var(--palette-peach);" />
-            <strong style="font-size: 0.85rem;">Tukar Saldo</strong>
-            <span class="text-xs text-muted">Tunai ⇄ Saldo Digital</span>
+          <a href="/exchanges" class="btn btn-outline" style="padding: 0.85rem; flex-direction: column; gap: 0.35rem; text-align: center;">
+            <ArrowLeftRight size={20} style="color: var(--palette-peach);" />
+            <strong style="font-size: 0.82rem;">Tukar Saldo & Agen</strong>
+            <span class="text-xs text-muted">Tarik / Setor Tunai</span>
           </a>
 
-          <a href="/transfers" class="btn btn-outline" style="padding: 1rem; flex-direction: column; gap: 0.4rem; text-align: center;">
-            <CreditCard size={22} style="color: var(--palette-rust);" />
-            <strong style="font-size: 0.85rem;">Transfer Bank</strong>
+          <a href="/transfers" class="btn btn-outline" style="padding: 0.85rem; flex-direction: column; gap: 0.35rem; text-align: center;">
+            <CreditCard size={20} style="color: var(--palette-rust);" />
+            <strong style="font-size: 0.82rem;">Transfer Bank</strong>
             <span class="text-xs text-muted">Relokasi Likuiditas</span>
           </a>
 
-          <a href="/expenses" class="btn btn-outline" style="padding: 1rem; flex-direction: column; gap: 0.4rem; text-align: center;">
-            <Receipt size={22} style="color: #ef4444;" />
-            <strong style="font-size: 0.85rem;">Catat Pengeluaran</strong>
-            <span class="text-xs text-muted">Biaya Operasional</span>
+          <a href="/expenses" class="btn btn-outline" style="padding: 0.85rem; flex-direction: column; gap: 0.35rem; text-align: center;">
+            <Receipt size={20} style="color: #ef4444;" />
+            <strong style="font-size: 0.82rem;">Catat Pengeluaran</strong>
+            <span class="text-xs text-muted">Operasional Toko</span>
           </a>
         </div>
       </div>
 
-      <div style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
+      <div style="margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
         <span class="text-xs text-muted">Butuh rekonsiliasi kas harian lengkap?</span>
         <a href="/reports" class="btn btn-outline btn-sm">Buka Laporan Rekonsiliasi &rarr;</a>
       </div>
     </div>
   </div>
+
+  <!-- MODAL: MUTASI REKENING CEPAT -->
+  {#if showMutationsModal && selectedAccount}
+    <div class="modal-backdrop" onclick={() => showMutationsModal = false}>
+      <div class="modal-dialog" style="max-width: 650px;" onclick={(e) => e.stopPropagation()}>
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 0.6rem;">
+            <div class="modal-logo-frame">
+              {#if selectedAccount.image_url}
+                <img src={selectedAccount.image_url} alt="" style="width: 100%; height: 100%; object-fit: contain;" />
+              {:else}
+                <Landmark size={20} style="color: var(--palette-coral);" />
+              {/if}
+            </div>
+            <div>
+              <h3 style="font-size: 1.15rem; font-weight: 800;">Mutasi: {selectedAccount.account_name}</h3>
+              <p class="text-xs text-muted">Saldo Saat Ini: <strong class="font-mono text-primary">{formatRp(selectedAccount.balance)}</strong></p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" onclick={() => showMutationsModal = false} style="padding: 0.25rem 0.5rem; display: flex; align-items: center; justify-content: center;"><X size={15} /></button>
+        </div>
+
+        <div class="modal-body" style="padding: 1rem;">
+          {#if loadingMutations}
+            <p class="text-center text-muted" style="padding: 2.5rem;">Memuat daftar mutasi...</p>
+          {:else if accountMutations.length === 0}
+            <div style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+              <p>Belum ada riwayat mutasi untuk rekening ini.</p>
+            </div>
+          {:else}
+            <div class="table-container">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Waktu</th>
+                    <th>Tipe</th>
+                    <th class="text-right">Nominal</th>
+                    <th class="text-right">Saldo Akhir</th>
+                    <th>Keterangan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each accountMutations as mut}
+                    <tr>
+                      <td class="font-mono text-xs text-muted">
+                        {new Date(mut.created_at).toLocaleDateString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                      </td>
+                      <td>
+                        <span class="badge {mut.mutation_type === 'in' ? 'badge-success' : 'badge-danger'}">
+                          {mut.mutation_type === 'in' ? '+ Masuk' : '- Keluar'}
+                        </span>
+                      </td>
+                      <td class="text-right font-mono font-bold {mut.mutation_type === 'in' ? 'text-success' : 'text-danger'}">
+                        {mut.mutation_type === 'in' ? '+' : '-'}{formatRp(mut.amount)}
+                      </td>
+                      <td class="text-right font-mono text-muted text-xs">
+                        {formatRp(mut.balance_after)}
+                      </td>
+                      <td class="text-xs" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                        {mut.note || '-'}
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+        </div>
+
+        <div class="modal-footer" style="display: flex; justify-content: space-between;">
+          <a href="/transfers" class="btn btn-primary btn-sm">
+            <Send size={14} /> Transfer Dari Akun Ini
+          </a>
+          <button type="button" class="btn btn-outline btn-sm" onclick={() => showMutationsModal = false}>
+            Tutup
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -524,13 +813,22 @@
     display: flex;
     flex-direction: column;
     gap: 1.5rem;
-    padding-bottom: 2rem;
+    padding-bottom: 2.5rem;
   }
 
   .header-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 640px) {
+    .header-bar {
+      flex-direction: column;
+      align-items: stretch;
+    }
   }
 
   .page-title {
@@ -560,308 +858,319 @@
   .neo-card-panel {
     display: flex;
     flex-direction: column;
-    padding: 1.75rem;
-    border-radius: 28px;
+    padding: 1.5rem;
+    border-radius: 24px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
   }
 
   .panel-header {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    margin-bottom: 1.25rem;
+    align-items: flex-start;
+    margin-bottom: 1.15rem;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   .panel-eyebrow {
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     font-weight: 800;
     letter-spacing: 0.08em;
     color: var(--text-muted);
   }
 
-  /* --- 3D EMBOSSED BANK CARD (HRTBT STYLE) --- */
-  .bank-card-container {
+  .compact-filter-group {
     display: flex;
-    justify-content: center;
-    margin: 0.5rem 0 1.25rem 0;
-  }
-
-  .bank-card {
-    position: relative;
-    width: 100%;
-    max-width: 330px;
-    height: 200px;
-    border-radius: 22px;
-    background: var(--bg-surface);
-    box-shadow: 
-      6px 8px 20px rgba(0, 0, 0, 0.35),
-      -4px -4px 12px rgba(255, 255, 255, 0.04);
+    gap: 0.2rem;
+    background: var(--bg-input);
+    padding: 0.2rem;
+    border-radius: 999px;
     border: 1px solid var(--border-subtle);
-    padding: 1.25rem 1.4rem;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    overflow: hidden;
-    user-select: none;
-    transition: transform 0.3s ease, box-shadow 0.3s ease;
   }
 
-  :global([data-theme="light"]) .bank-card {
-    background: #ffffff;
-    box-shadow: 
-      6px 10px 24px rgba(161, 70, 70, 0.1),
-      -4px -4px 14px rgba(255, 255, 255, 0.95);
-  }
-
-  .bank-card:hover {
-    transform: translateY(-3px) scale(1.01);
-  }
-
-  .card-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .card-brand {
-    font-size: 1.1rem;
-    font-weight: 900;
-    font-style: italic;
-    letter-spacing: -0.03em;
-    color: var(--text-main);
-  }
-
-  .card-brand em {
-    color: var(--palette-coral);
-    font-style: normal;
-  }
-
-  /* Metallic Etched EMV Chip */
-  .emv-chip {
-    width: 38px;
-    height: 30px;
-    background: linear-gradient(135deg, #d4af37 0%, #f3e5ab 50%, #aa820a 100%);
-    border-radius: 6px;
-    position: relative;
-    border: 1px solid rgba(0, 0, 0, 0.2);
-    box-shadow: inset 1px 1px 2px rgba(255, 255, 255, 0.6), 1px 1px 3px rgba(0,0,0,0.2);
-  }
-
-  .chip-line {
-    position: absolute;
-    background: rgba(0, 0, 0, 0.35);
-  }
-  .chip-line.horizontal {
-    top: 50%;
-    left: 0;
-    right: 0;
-    height: 1px;
-  }
-  .chip-line.vertical {
-    left: 50%;
-    top: 0;
-    bottom: 0;
-    width: 1px;
-  }
-  .chip-center {
-    position: absolute;
-    top: 7px;
-    left: 11px;
-    width: 14px;
-    height: 14px;
-    border: 1px solid rgba(0, 0, 0, 0.35);
-    border-radius: 3px;
-  }
-
-  .card-account-name {
-    font-size: 0.8rem;
+  .compact-filter-btn {
+    background: transparent;
+    border: none;
+    border-radius: 999px;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.7rem;
     font-weight: 700;
     color: var(--text-muted);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.15s ease;
   }
 
-  .card-number {
-    font-size: 1.05rem;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    color: var(--text-main);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+  .compact-filter-btn.active {
+    background: var(--bg-surface);
+    color: var(--palette-coral);
+    box-shadow: var(--shadow-raised);
   }
 
-  .card-bottom {
+  .compact-pagination-box {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    position: relative;
+    align-items: center;
+    gap: 0.25rem;
+    background: var(--bg-input);
+    padding: 0.2rem 0.4rem;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
   }
 
-  .holographic-wave {
-    position: absolute;
-    left: -1.4rem;
-    bottom: -1.25rem;
-    width: 120px;
-    height: 50px;
-    pointer-events: none;
-    opacity: 0.9;
+  .compact-arrow-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    cursor: pointer;
+    transition: all 0.15s ease;
   }
 
-  .holographic-wave svg {
-    width: 100%;
-    height: 100%;
+  .compact-arrow-btn:hover:not(:disabled) {
+    background: var(--bg-surface);
+    color: var(--palette-coral);
   }
 
-  .card-details {
+  .compact-arrow-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
+  .compact-page-text {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--text-main);
+    padding: 0 0.2rem;
+  }
+
+  /* --- 2X2 COMPACT ACCOUNTS GRID (2 COLUMNS x 2 ROWS) --- */
+  .accounts-2x2-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.85rem;
+  }
+
+  @media (max-width: 540px) {
+    .accounts-2x2-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .compact-acc-card {
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    margin-left: auto;
-  }
-
-  .card-label {
-    font-size: 0.6rem;
-    font-weight: 700;
-    color: var(--text-subtle);
-  }
-
-  .card-expiry {
-    font-size: 0.8rem;
-    font-weight: 700;
-    color: var(--text-muted);
-  }
-
-  /* Interlocking Master Circles */
-  .interlock-logo {
-    display: flex;
-    position: relative;
-    width: 32px;
-    height: 20px;
-  }
-
-  .circle {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    position: absolute;
-    top: 0;
-  }
-  .circle.c1 {
-    left: 0;
-    background: rgba(218, 101, 86, 0.85);
-  }
-  .circle.c2 {
-    right: 0;
-    background: rgba(235, 137, 91, 0.85);
-  }
-
-  /* --- PAGINATION DOTS --- */
-  .card-pagination {
-    display: flex;
-    justify-content: center;
-    gap: 0.6rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .dot-indicator {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    border: none;
-    background: var(--border-subtle);
+    padding: 0.65rem 0.85rem;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
     cursor: pointer;
-    transition: all 0.25s cubic-bezier(0.34, 1.25, 0.64, 1);
-    padding: 0;
+    transition: transform 0.2s cubic-bezier(0.34, 1.25, 0.64, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+    min-width: 0;
   }
 
-  .dot-indicator.active {
-    width: 24px;
-    border-radius: 999px;
-    background: var(--palette-coral);
-    box-shadow: 0 2px 6px var(--primary-glow);
+  .compact-acc-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-raised-hover);
+    border-color: var(--palette-coral);
   }
 
-  /* --- BALANCE & PROGRESS --- */
-  .balance-section {
+  .compact-acc-logo {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-sunken);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 3px;
+    flex-shrink: 0;
+  }
+
+  .compact-acc-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: 4px;
+  }
+
+  .compact-acc-details {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    margin-top: auto;
+    gap: 0.1rem;
   }
 
-  .balance-header {
+  .compact-acc-name {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-main);
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .compact-acc-balance {
+    font-size: 0.88rem;
+    font-weight: 800;
+    color: var(--palette-coral);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .accounts-slider-bar {
     display: flex;
     justify-content: space-between;
-    align-items: flex-end;
+    align-items: center;
+    margin-top: 0.85rem;
   }
 
-  .balance-label {
-    font-size: 0.75rem;
+  .slider-dots-row {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .slider-dot-btn {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--border-subtle);
+    border: none;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+
+  .slider-dot-btn.active {
+    background: var(--palette-coral);
+    width: 20px;
+    box-shadow: 0 0 6px var(--primary-glow);
+  }
+
+  /* --- LEFT PANEL: CARD STATISTIK SISA AREA --- */
+  .left-panel-stat-section {
+    margin-top: 1.15rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .stat-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.65rem;
+  }
+
+  .stat-metric-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.65rem;
+  }
+
+  @media (max-width: 540px) {
+    .stat-metric-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .stat-metric-card {
+    display: flex;
+    flex-direction: column;
+    padding: 0.75rem 0.85rem;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .stat-metric-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-raised-hover);
+    border-color: rgba(218, 101, 86, 0.35);
+  }
+
+  .stat-metric-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.25rem;
+  }
+
+  .stat-metric-label {
+    font-size: 0.68rem;
     font-weight: 700;
-    text-transform: uppercase;
     color: var(--text-muted);
-    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
 
-  .balance-amount {
-    font-size: 1.75rem;
+  .stat-metric-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .stat-metric-val {
+    font-size: 0.95rem;
     font-weight: 800;
     color: var(--text-main);
-    line-height: 1.1;
+    line-height: 1.2;
+    margin-bottom: 0.2rem;
   }
 
-  .neo-progress-container {
+  .stat-metric-sub {
+    font-size: 0.65rem;
     display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
+    align-items: center;
+    gap: 0.25rem;
   }
 
-  .neo-progress-bar {
-    height: 10px;
-    border-radius: 999px;
-    background: var(--bg-input);
-    box-shadow: var(--shadow-sunken);
-    overflow: hidden;
-    padding: 2px;
+  .loading-state-box {
+    text-align: center;
+    padding: 2.5rem 1rem;
   }
 
-  .neo-progress-fill {
-    height: 100%;
-    border-radius: 999px;
-    background: var(--primary-gradient);
-    box-shadow: 0 1px 4px var(--primary-glow);
-    transition: width 0.4s ease;
-  }
-
-  .progress-labels {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.72rem;
-    color: var(--text-muted);
-  }
-
-  /* --- STATISTIC PANEL & WHEEL CHART --- */
+  /* --- STATISTIC PANEL --- */
   .stat-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 1.25rem;
+    margin-bottom: 1rem;
   }
 
   .title-with-pill {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.65rem;
   }
 
   .icon-toggle-pill {
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    padding: 0.35rem 0.65rem;
-    border-radius: 999px;
-    background: var(--bg-surface);
+    background: var(--bg-input);
     border: 1px solid var(--border-subtle);
+    padding: 0.3rem 0.6rem;
+    border-radius: 999px;
+    color: var(--palette-coral);
     box-shadow: var(--shadow-raised);
-    color: var(--text-muted);
     cursor: pointer;
   }
 
@@ -873,51 +1182,47 @@
   }
 
   .stat-title {
-    font-size: 1.4rem;
+    font-size: 1.15rem;
     font-weight: 800;
-    color: var(--text-main);
+    line-height: 1.1;
   }
 
   .period-pill {
     display: flex;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.4rem 0.85rem;
-    border-radius: 999px;
-    background: var(--bg-surface);
+    gap: 0.3rem;
+    background: var(--bg-input);
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-raised);
-    font-size: 0.8rem;
-    color: var(--text-main);
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    box-shadow: var(--shadow-sunken);
   }
 
   .period-label {
-    font-size: 0.75rem;
     color: var(--text-muted);
-    font-weight: 600;
   }
 
   .period-select {
     background: transparent;
     border: none;
-    outline: none;
     color: var(--text-main);
-    font-family: var(--font-sans);
-    font-size: 0.8rem;
     font-weight: 700;
+    font-size: 0.72rem;
     cursor: pointer;
+    outline: none;
   }
 
   .period-chevron {
     color: var(--text-muted);
   }
 
-  /* --- 3D WHEEL GAUGE CHART --- */
+  /* --- MATHEMATICALLY ACCURATE DONUT CHART --- */
   .wheel-chart-wrapper {
     display: flex;
     justify-content: center;
     align-items: center;
-    margin: 0.5rem 0 1.25rem 0;
+    padding: 0.5rem 0;
   }
 
   .wheel-container {
@@ -932,26 +1237,23 @@
   .wheel-svg {
     width: 100%;
     height: 100%;
-    transform: rotate(0deg);
+    overflow: visible;
   }
 
-  .carved-wedge {
-    fill: var(--bg-surface);
-    stroke: var(--border-subtle);
-    stroke-width: 1.5;
-    transition: all 0.3s ease;
-  }
-
-  :global([data-theme="light"]) .carved-wedge {
-    fill: #ffffff;
-  }
-
-  .active-slice-path {
+  .donut-segment {
     cursor: pointer;
-    transition: all 0.3s ease;
+    transition: stroke-width 0.25s cubic-bezier(0.34, 1.25, 0.64, 1), opacity 0.2s ease, filter 0.2s ease;
   }
-  .active-slice-path:hover {
-    filter: brightness(1.08);
+
+  .donut-segment:hover {
+    opacity: 1;
+    filter: brightness(1.15) drop-shadow(0 0 6px var(--primary-glow));
+    stroke-width: 26;
+  }
+
+  .donut-segment.is-active {
+    stroke-width: 26;
+    filter: drop-shadow(0 0 8px rgba(218, 101, 86, 0.45));
   }
 
   .center-well {
@@ -960,114 +1262,98 @@
     stroke-width: 1.5;
   }
 
-  /* Center Embossed Knob Switch */
   .center-knob-btn {
     position: absolute;
-    width: 82px;
-    height: 82px;
+    width: 114px;
+    height: 114px;
     border-radius: 50%;
     background: var(--bg-surface);
-    border: none;
-    outline: none;
-    cursor: pointer;
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    box-shadow: 
-      inset 2px 2px 4px rgba(255, 255, 255, 0.08),
-      3px 4px 10px rgba(0, 0, 0, 0.4);
-    transition: transform 0.2s cubic-bezier(0.34, 1.25, 0.64, 1);
+    cursor: pointer;
+    gap: 0.1rem;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+    user-select: none;
   }
 
-  :global([data-theme="light"]) .center-knob-btn {
-    background: #ffffff;
-    box-shadow: 
-      inset 2px 2px 4px rgba(255, 255, 255, 0.9),
-      3px 4px 10px rgba(161, 70, 70, 0.15);
-  }
-
-  .center-knob-btn:active {
-    transform: scale(0.94);
+  .center-knob-btn:hover {
+    transform: scale(1.04);
+    box-shadow: var(--shadow-raised-hover);
   }
 
   .circular-label {
-    position: absolute;
-    top: 5px;
-    font-size: 6.5px;
+    font-size: 0.55rem;
     font-weight: 800;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     color: var(--text-muted);
-    text-transform: uppercase;
-    text-align: center;
   }
 
   .inner-knob {
-    width: 48px;
-    height: 48px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, #eb895b 0%, #da6556 50%, #a14646 100%);
-    box-shadow: 
-      0 3px 8px rgba(161, 70, 70, 0.5),
-      inset 1px 1px 2px rgba(255, 255, 255, 0.5);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-sunken);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #ffffff;
-    transition: transform 0.25s ease;
-  }
-
-  .center-knob-btn:hover .inner-knob {
-    transform: scale(1.06);
   }
 
   .knob-arrow {
-    display: block;
     transition: transform 0.25s ease;
   }
 
-  /* --- STATISTIC BREAKDOWN CARDS (RESTAURANTS STYLE) --- */
+  .knob-detail {
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--palette-coral);
+    margin-top: 0.05rem;
+  }
+
+  /* --- BREAKDOWN CARDS LIST --- */
   .breakdown-list {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
-    margin-bottom: 1.25rem;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
   }
 
   .stat-breakdown-card {
     display: flex;
     align-items: center;
-    gap: 0.85rem;
-    padding: 0.75rem 1rem;
-    border-radius: 16px;
-    background: var(--bg-surface);
+    gap: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    border-radius: 12px;
+    background: var(--bg-input);
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-raised);
     cursor: pointer;
     transition: all 0.2s cubic-bezier(0.34, 1.25, 0.64, 1);
-  }
-
-  :global([data-theme="light"]) .stat-breakdown-card {
-    background: #ffffff;
+    text-align: left;
+    width: 100%;
   }
 
   .stat-breakdown-card:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-raised-hover);
-    border-color: var(--palette-coral);
+    background: var(--bg-card-hover);
+    border-color: rgba(218, 101, 86, 0.35);
+    transform: translateX(2px);
   }
 
   .stat-breakdown-card.is-selected {
+    background: var(--bg-surface);
     border-color: var(--palette-coral);
-    background: linear-gradient(90deg, rgba(218, 101, 86, 0.12), rgba(235, 137, 91, 0.05));
-    box-shadow: var(--shadow-raised-hover);
+    box-shadow: var(--shadow-raised);
+    transform: translateX(4px);
   }
 
   .breakdown-icon-wrap {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: var(--bg-input);
-    box-shadow: var(--shadow-sunken);
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1076,19 +1362,22 @@
 
   .breakdown-info {
     flex: 1;
-    display: flex;
-    flex-direction: column;
     min-width: 0;
   }
 
   .category-name {
-    font-size: 0.86rem;
-    color: var(--text-main);
+    font-size: 0.82rem;
     font-weight: 700;
+    color: var(--text-main);
+    display: block;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .category-sub {
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     color: var(--text-muted);
   }
 
@@ -1096,126 +1385,89 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
+    gap: 0.1rem;
   }
 
   .pct-badge {
-    font-size: 0.75rem;
+    font-size: 0.65rem;
     font-weight: 800;
-    color: var(--palette-coral);
+    padding: 0.1rem 0.35rem;
+    border-radius: 999px;
   }
 
   .amount-val {
-    font-size: 0.95rem;
+    font-size: 0.82rem;
     font-weight: 800;
     color: var(--text-main);
   }
 
-  /* --- BOTTOM DOCK (4 TACTILE BUTTONS) --- */
-  .neo-action-dock {
-    display: flex;
-    justify-content: center;
-    gap: 1.25rem;
-    padding-top: 0.5rem;
-  }
-
-  .dock-btn {
-    width: 44px;
-    height: 44px;
-    border-radius: 14px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-raised);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-muted);
-    text-decoration: none;
-    transition: all 0.2s cubic-bezier(0.34, 1.25, 0.64, 1);
-  }
-
-  :global([data-theme="light"]) .dock-btn {
-    background: #ffffff;
-  }
-
-  .dock-btn:hover {
-    color: var(--palette-coral);
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-raised-hover);
-  }
-
-  .dock-btn:active {
-    transform: scale(0.95);
-    box-shadow: var(--shadow-sunken);
-  }
-
-  .dock-btn.active {
-    color: var(--palette-coral);
-    border-color: rgba(218, 101, 86, 0.4);
-    box-shadow: var(--shadow-raised-hover);
-  }
-
-  .dock-btn.highlight {
-    background: var(--primary-gradient);
-    color: #ffffff;
-    box-shadow: 0 4px 12px rgba(218, 101, 86, 0.4);
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-
-  /* --- WEEKLY BAR CHART STYLES --- */
+  /* --- WEEKLY BAR CHART --- */
   .bar-chart-container {
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    height: 160px;
-    padding-top: 1rem;
+    height: 140px;
+    padding-top: 0.75rem;
+    gap: 0.5rem;
   }
 
   .bar-col {
+    flex: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.5rem;
-    flex: 1;
+    height: 100%;
+    gap: 0.4rem;
   }
 
   .track-sunken {
-    position: relative;
-    width: 24px;
-    height: 120px;
-    border-radius: 999px;
+    width: 22px;
+    height: 100%;
     background: var(--bg-input);
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-sunken);
+    position: relative;
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    padding: 3px;
     overflow: hidden;
   }
 
   .bar-pill {
-    position: absolute;
-    bottom: 3px;
-    width: 18px;
+    width: 100%;
     border-radius: 999px;
-    transition: height 0.4s ease;
-  }
-
-  .bar-in {
-    background: var(--primary-gradient);
-    box-shadow: 0 -2px 6px rgba(218, 101, 86, 0.4);
-    z-index: 2;
-    opacity: 0.95;
+    position: absolute;
+    bottom: 0;
+    transition: height 0.5s ease;
   }
 
   .bar-out {
     background: var(--palette-rust);
     z-index: 1;
-    opacity: 0.6;
+  }
+
+  .bar-in {
+    background: var(--primary-gradient);
+    z-index: 2;
+    opacity: 0.9;
   }
 
   .day-label {
-    font-size: 0.72rem;
+    font-size: 0.68rem;
     color: var(--text-muted);
-    font-weight: 700;
+  }
+
+  .modal-logo-frame {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 3px;
   }
 </style>

@@ -77,7 +77,7 @@
 
   <div class="card">
     <form onsubmit={handleTransfer} style="display: flex; flex-direction: column; gap: 1.25rem;">
-      <div style="display: grid; grid-template-columns: 1fr 40px 1fr; gap: 0.75rem; align-items: flex-end;">
+      <div class="transfer-accounts-grid">
         <div class="form-group" style="margin-bottom: 0;">
           <label class="form-label">Rekening Sumber (Pengirim)</label>
           <select bind:value={fromAccountId} class="select">
@@ -87,7 +87,7 @@
           </select>
         </div>
 
-        <div style="display: flex; justify-content: center; padding-bottom: 0.65rem;">
+        <div class="transfer-arrow-icon">
           <ArrowRight size={20} class="text-primary" />
         </div>
 
@@ -141,3 +141,32 @@
     </form>
   </div>
 </div>
+
+<style>
+  .transfer-accounts-grid {
+    display: grid;
+    grid-template-columns: 1fr 40px 1fr;
+    gap: 0.75rem;
+    align-items: flex-end;
+  }
+
+  .transfer-arrow-icon {
+    display: flex;
+    justify-content: center;
+    padding-bottom: 0.65rem;
+    transition: transform 0.2s ease;
+  }
+
+  @media (max-width: 580px) {
+    .transfer-accounts-grid {
+      grid-template-columns: 1fr;
+      align-items: stretch;
+      gap: 0.5rem;
+    }
+
+    .transfer-arrow-icon {
+      padding: 0.25rem 0;
+      transform: rotate(90deg);
+    }
+  }
+</style>

@@ -1,8 +1,9 @@
 import { Elysia, t } from "elysia";
 import { supabase, isSupabaseConfigured } from "../../config/supabase";
+import { getBranchStocks, saveBranchStocks } from "../branches";
 
 export const productsModule = new Elysia({ prefix: "/products" })
-  .get("/", async () => {
+  .get("/", async ({ query }: any) => {
     if (!isSupabaseConfigured()) {
       return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase belum dikonfigurasi di .env" } };
     }
@@ -12,7 +13,44 @@ export const productsModule = new Elysia({ prefix: "/products" })
       .order("name", { ascending: true });
 
     if (error) return { success: false, error: { code: error.code, message: error.message } };
-    return { success: true, data };
+
+    const branchStocks = getBranchStocks();
+    let hasChanges = false;
+
+    const enriched = (data || []).map((p: any) => {
+      let bStocks = branchStocks[String(p.id)];
+      if (!bStocks) {
+        const s1 = Math.ceil(Number(p.stock) * 0.6);
+        const s2 = Math.max(0, Number(p.stock) - s1);
+        bStocks = { "cabang-1": s1, "cabang-2": s2 };
+        branchStocks[String(p.id)] = bStocks;
+        hasChanges = true;
+      }
+
+      const stockBranch1 = bStocks["cabang-1"] ?? 0;
+      const stockBranch2 = bStocks["cabang-2"] ?? 0;
+      const totalBranchStock = stockBranch1 + stockBranch2;
+
+      let displayStock = totalBranchStock;
+      if (query?.branchId && query.branchId !== "all") {
+        displayStock = bStocks[query.branchId] ?? 0;
+      }
+
+      return {
+        ...p,
+        stock: displayStock,
+        total_stock: totalBranchStock,
+        stock_branch_1: stockBranch1,
+        stock_branch_2: stockBranch2,
+        branch_stocks: bStocks
+      };
+    });
+
+    if (hasChanges) {
+      saveBranchStocks(branchStocks);
+    }
+
+    return { success: true, data: enriched };
   })
   .get("/categories", async () => {
     if (!isSupabaseConfigured()) return { success: false, data: [] };
@@ -66,11 +104,11 @@ export const productsModule = new Elysia({ prefix: "/products" })
       image_url: t.Optional(t.String()),
     })
   })
-  .put("/:id", async ({ params, body }) => {
+  .put("/:id", async ({ params, body }: any) => {
     if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
     const { data, error } = await supabase
       .from("products")
-      .update({ ...body, updated_at: new Date().toISOString() })
+      .update({ ...(body as any), updated_at: new Date().toISOString() })
       .eq("id", params.id)
       .select()
       .single();

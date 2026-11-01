@@ -1,20 +1,21 @@
 import { Elysia, t } from "elysia";
 import { supabase, isSupabaseConfigured } from "../../config/supabase";
 import { CheckoutRequestSchema } from "../../types/schema";
+import { getBranchStocks, saveBranchStocks } from "../branches";
 
 export const posModule = new Elysia({ prefix: "/pos" })
-  .post("/checkout", async ({ body }) => {
+  .post("/checkout", async ({ body }: any) => {
     if (!isSupabaseConfigured()) {
       return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase belum dikonfigurasi di .env" } };
     }
 
-    const { customerId, accountId, paymentMethod, payment, items } = body;
+    const { customerId, accountId, paymentMethod, payment, items, branchId = "cabang-1" } = body;
     if (!items || items.length === 0) {
       return { success: false, error: { code: "EMPTY_CART", message: "Keranjang belanja kosong" } };
     }
 
     // 1. Verify products & stock
-    const productIds = items.map((i) => i.productId);
+    const productIds = items.map((i: any) => i.productId);
     const { data: products, error: pError } = await supabase
       .from("products")
       .select("*")
@@ -24,19 +25,23 @@ export const posModule = new Elysia({ prefix: "/pos" })
       return { success: false, error: { code: "PRODUCT_ERROR", message: "Gagal memverifikasi produk" } };
     }
 
-    const productMap = new Map(products.map((p) => [p.id, p]));
+    const productMap = new Map((products as any[]).map((p: any) => [p.id, p]));
+    const branchStocks = getBranchStocks();
     let totalAmount = 0;
     let totalProfit = 0;
     const saleItemsData: any[] = [];
     const stockUpdates: any[] = [];
 
     for (const item of items) {
-      const prod = productMap.get(item.productId);
+      const prod: any = productMap.get(item.productId);
       if (!prod) {
         return { success: false, error: { code: "NOT_FOUND", message: `Produk ID ${item.productId} tidak ditemukan` } };
       }
-      if (prod.stock < item.quantity) {
-        return { success: false, error: { code: "OUT_OF_STOCK", message: `Stok ${prod.name} tidak mencukupi (sisa: ${prod.stock})` } };
+      
+      // Check branch-specific stock
+      const curBranchStock = branchStocks[String(prod.id)]?.[branchId] ?? prod.stock;
+      if (curBranchStock < item.quantity) {
+        return { success: false, error: { code: "OUT_OF_STOCK", message: `Stok ${prod.name} di cabang ini tidak mencukupi (sisa: ${curBranchStock})` } };
       }
 
       const subtotal = Number(prod.price) * Number(item.quantity);
@@ -56,13 +61,22 @@ export const posModule = new Elysia({ prefix: "/pos" })
 
       stockUpdates.push({
         id: prod.id,
-        newStock: prod.stock - item.quantity,
+        newStock: Math.max(0, prod.stock - item.quantity),
       });
+
+      // Deduct branch stock
+      if (!branchStocks[String(prod.id)]) {
+        branchStocks[String(prod.id)] = { "cabang-1": prod.stock, "cabang-2": 0 };
+      }
+      branchStocks[String(prod.id)][branchId] = Math.max(0, curBranchStock - item.quantity);
     }
 
     if (Number(payment) < totalAmount) {
       return { success: false, error: { code: "INSUFFICIENT_PAYMENT", message: "Jumlah bayar kurang dari total belanja" } };
     }
+
+    // Save deducted branch stocks
+    saveBranchStocks(branchStocks);
 
     const change = Number(payment) - totalAmount;
     const invoice = `INV-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;

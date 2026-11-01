@@ -13,55 +13,84 @@
     CreditCard, 
     PiggyBank, 
     ReceiptText, 
-    BarChart3
+    BarChart3,
+    Store,
+    Crown,
+    ShieldCheck,
+    X
   } from "lucide-svelte";
+  import { auth } from "$lib/stores/auth.svelte";
+  import { branch } from "$lib/stores/branch.svelte";
+  import { ui } from "$lib/stores/ui.svelte";
 
-  const menuSections = [
-    {
-      title: "Menu Utama",
-      items: [
-        { label: "Dashboard", href: "/", icon: LayoutDashboard },
-        { label: "Laporan & Audit", href: "/reports", icon: BarChart3 },
-      ]
-    },
-    {
-      title: "Operasional Kasir",
-      items: [
-        { label: "Kasir POS", href: "/pos", icon: ShoppingCart, badge: "F1" },
-        { label: "Tukar Saldo", href: "/exchanges", icon: ArrowLeftRight },
-        { label: "Jasa Keuangan", href: "/sales-money", icon: Banknote },
-        { label: "Transfer Antar Kas", href: "/transfers", icon: Send },
-        { label: "Pengeluaran", href: "/expenses", icon: ReceiptText },
-      ]
-    },
-    {
-      title: "Piutang & Titipan",
-      items: [
-        { label: "Hutang Pelanggan", href: "/debts", icon: CreditCard },
-        { label: "Titipan Uang", href: "/deposits", icon: PiggyBank },
-      ]
-    },
-    {
-      title: "Master Data",
-      items: [
-        { label: "Produk & Stok", href: "/products", icon: Package },
-        { label: "Kategori Produk", href: "/categories", icon: Tags },
-        { label: "Rekening & Kas", href: "/accounts", icon: Landmark },
-        { label: "Data Pelanggan", href: "/customers", icon: Users },
-      ]
+  let menuSections = $derived.by(() => {
+    const role = auth.user?.role || "kasir";
+
+    // 1. Menu Utama
+    const mainItems: Array<{ label: string; href: string; icon: any; badge?: string }> = [
+      { label: "Dashboard", href: "/", icon: LayoutDashboard }
+    ];
+    if (role === "owner" || role === "admin") {
+      mainItems.push({ label: "Laporan & Audit", href: "/reports", icon: BarChart3 });
     }
-  ];
+    if (role === "owner") {
+      mainItems.push({ label: "Kelola Cabang", href: "/branches", icon: Store });
+    }
+
+    // 2. Operasional Kasir
+    const operationalItems = [
+      { label: "Kasir POS", href: "/pos", icon: ShoppingCart, badge: "F1" },
+      { label: "Tukar Saldo & Jasa Agen", href: "/exchanges", icon: ArrowLeftRight },
+      { label: "Transfer Kas", href: "/transfers", icon: Send },
+      { label: "Pengeluaran", href: "/expenses", icon: ReceiptText },
+    ];
+
+    // 3. Piutang & Titipan
+    const debtItems = [
+      { label: "Hutang Pelanggan", href: "/debts", icon: CreditCard },
+      { label: "Titipan Uang", href: "/deposits", icon: PiggyBank },
+    ];
+
+    const sections = [
+      { title: "Menu Utama", items: mainItems },
+      { title: "Operasional Kasir", items: operationalItems },
+      { title: "Piutang & Titipan", items: debtItems },
+    ];
+
+    // 4. Master Data (Khusus Admin & Owner)
+    if (role === "owner" || role === "admin") {
+      sections.push({
+        title: "Master Data",
+        items: [
+          { label: "Produk & Stok", href: "/products", icon: Package },
+          { label: "Kategori Produk", href: "/categories", icon: Tags },
+          { label: "Rekening & Kas", href: "/accounts", icon: Landmark },
+          { label: "Data Pelanggan", href: "/customers", icon: Users },
+        ]
+      });
+    }
+
+    return sections;
+  });
 </script>
 
-<aside class="sidebar">
+<aside class="sidebar" class:sidebar-open={ui.isSidebarOpen}>
   <div class="sidebar-header">
     <div class="logo-box">
       A
     </div>
-    <div>
+    <div style="flex: 1; min-width: 0;">
       <h2 style="font-size: 1.05rem; font-weight: 800; letter-spacing: -0.02em;">POS-ANNISA</h2>
-      <p style="font-size: 0.68rem; color: var(--text-muted); font-weight: 600;">HYBRID POS & AGENT</p>
+      <p style="font-size: 0.68rem; color: var(--text-muted); font-weight: 600;">MULTI CABANG & ROLE</p>
     </div>
+    <button 
+      type="button" 
+      class="sidebar-close-btn" 
+      onclick={() => ui.closeSidebar()}
+      aria-label="Tutup Menu Navigasi"
+    >
+      <X size={18} />
+    </button>
   </div>
 
   <nav class="sidebar-nav">
@@ -74,6 +103,7 @@
             <a 
               href={item.href} 
               class="nav-link {isActive ? 'nav-active' : ''}"
+              onclick={() => ui.closeSidebar()}
             >
               <item.icon size={18} class="nav-icon" />
               <span style="flex: 1;">{item.label}</span>
@@ -92,11 +122,30 @@
 
   <div class="sidebar-footer">
     <div class="avatar-badge">
-      AD
+      {auth.user?.name ? auth.user.name.slice(0, 2).toUpperCase() : "US"}
     </div>
     <div style="flex: 1; min-width: 0;">
-      <p style="font-size: 0.85rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Admin Kasir</p>
-      <span class="badge badge-success" style="font-size: 0.65rem; padding: 0.1rem 0.4rem;">ONLINE</span>
+      <p style="font-size: 0.82rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-main);">
+        {auth.user?.name || "Pengguna"}
+      </p>
+      <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.2rem; flex-wrap: wrap;">
+        {#if auth.isOwner}
+          <span class="badge" style="background: rgba(235, 137, 91, 0.2); color: #d97706; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+            <Crown size={11} strokeWidth={2.4} /> OWNER
+          </span>
+        {:else if auth.isAdmin}
+          <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #059669; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+            <ShieldCheck size={11} strokeWidth={2.4} /> ADMIN
+          </span>
+        {:else}
+          <span class="badge" style="background: rgba(59, 130, 246, 0.2); color: #2563eb; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+            <CreditCard size={11} strokeWidth={2.4} /> KASIR
+          </span>
+        {/if}
+        <span style="font-size: 0.65rem; color: var(--text-muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100px;">
+          {branch.activeBranchId === 'all' ? 'Semua Cabang' : branch.activeBranchName}
+        </span>
+      </div>
     </div>
   </div>
 </aside>
@@ -206,5 +255,30 @@
     font-weight: 700;
     font-size: 0.85rem;
     border: 1px solid var(--border-subtle);
+  }
+
+  .sidebar-close-btn {
+    display: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .sidebar-close-btn:hover {
+    color: var(--palette-coral);
+    border-color: var(--palette-coral);
+  }
+
+  @media (max-width: 1024px) {
+    .sidebar-close-btn {
+      display: flex;
+    }
   }
 </style>

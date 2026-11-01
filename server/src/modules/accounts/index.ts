@@ -5,6 +5,7 @@ import {
   AccountCreateSchema, 
   AccountUpdateSchema 
 } from "../../types/schema";
+import { getAccountBranches, getBranches, saveAccountBranches } from "../branches";
 
 const getAccountsHandler = async ({ query }: any) => {
   if (!isSupabaseConfigured()) return { success: false, data: [] };
@@ -19,12 +20,34 @@ const getAccountsHandler = async ({ query }: any) => {
 
   const { data, error } = await queryBuilder;
   if (error) return { success: false, error: { code: error.code, message: error.message } };
-  return { success: true, data };
+
+  const branchMap = getAccountBranches();
+  const branches = getBranches();
+
+  let enriched = (data || []).map((acc: any) => {
+    const bId = branchMap[String(acc.id)] || "all";
+    let bName = "Tergabung (Semua Cabang)";
+    if (bId !== "all") {
+      const bObj = branches.find((b: any) => b.id === bId);
+      if (bObj) bName = bObj.name;
+    }
+    return {
+      ...acc,
+      branch_id: bId,
+      branch_name: bName
+    };
+  });
+
+  if (query?.branchId && query.branchId !== "all") {
+    enriched = enriched.filter((acc: any) => acc.branch_id === query.branchId || acc.branch_id === "all");
+  }
+
+  return { success: true, data: enriched };
 };
 
 const createAccountHandler = async ({ body }: any) => {
   if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-  const { account_name, balance = 0, image_url, is_active = true } = body;
+  const { account_name, balance = 0, image_url, is_active = true, branch_id = "all" } = body;
 
   const { data: newAccount, error } = await supabase
     .from("accounts")
@@ -38,6 +61,13 @@ const createAccountHandler = async ({ body }: any) => {
     .single();
 
   if (error) return { success: false, error: { code: error.code, message: error.message } };
+
+  // Save branch mapping
+  if (newAccount) {
+    const map = getAccountBranches();
+    map[String(newAccount.id)] = branch_id;
+    saveAccountBranches(map);
+  }
 
   // Record initial balance mutation if balance > 0
   if (Number(balance) > 0) {
@@ -60,9 +90,13 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
   .get("/index", getAccountsHandler)
   .post("/", createAccountHandler, { body: AccountCreateSchema })
   .post("/index", createAccountHandler, { body: AccountCreateSchema })
-  .get("/mutations", async ({ query }) => {
+  .get("/mutations", async ({ query }: any) => {
     if (!isSupabaseConfigured()) return { success: false, data: [] };
     const limit = query?.limit ? Number(query.limit) : 50;
+    const branchId = query?.branchId || "all";
+    const branchMap = getAccountBranches();
+    const branches = getBranches();
+
     const { data, error } = await supabase
       .from("account_mutations")
       .select("*, account:accounts(*)")
@@ -70,7 +104,26 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
       .limit(limit);
 
     if (error) return { success: false, error: { code: error.code, message: error.message } };
-    return { success: true, data };
+
+    let enriched = (data || []).map((m: any) => {
+      const bId = branchMap[String(m.account_id)] || "all";
+      let bName = "Tergabung (Semua Cabang)";
+      if (bId !== "all") {
+        const bObj = branches.find((b: any) => b.id === bId);
+        if (bObj) bName = bObj.name;
+      }
+      return {
+        ...m,
+        branch_id: bId,
+        branch_name: bName
+      };
+    });
+
+    if (branchId !== "all") {
+      enriched = enriched.filter((m: any) => m.branch_id === branchId || m.branch_id === "all");
+    }
+
+    return { success: true, data: enriched };
   })
   .get("/:id", async ({ params }) => {
     if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
@@ -95,6 +148,12 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
     if (body.image_url !== undefined) updateData.image_url = body.image_url;
     if (body.is_active !== undefined) updateData.is_active = body.is_active;
 
+    if (body.branch_id !== undefined) {
+      const map = getAccountBranches();
+      map[String(id)] = body.branch_id;
+      saveAccountBranches(map);
+    }
+
     const { data, error } = await supabase
       .from("accounts")
       .update(updateData)
@@ -107,10 +166,57 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
   }, {
     body: AccountUpdateSchema
   })
-  .delete("/:id", async ({ params }) => {
+  .delete("/:id", async ({ params, query, headers }: any) => {
     if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
     const id = Number(params.id);
+    const isForce = query?.force === "true" || query?.force === true;
+    const role = (headers?.["x-user-role"] || query?.role || "").toLowerCase();
 
+    // Fitur Force Delete khusus untuk role Owner: hapus rekening dan seluruh mutasinya
+    if (isForce) {
+      if (role && role !== "owner") {
+        return { 
+          success: false, 
+          error: { code: "FORBIDDEN", message: "Akses ditolak: Hanya akun dengan peran Owner yang berhak menghapus paksa rekening beserta mutasinya!" } 
+        };
+      }
+
+      // 1. Hapus seluruh mutasi rekening ini terlebih dahulu
+      const { error: mutError } = await supabase
+        .from("account_mutations")
+        .delete()
+        .eq("account_id", id);
+
+      if (mutError) {
+        console.error("Gagal menghapus mutasi rekening:", mutError);
+      }
+
+      // 2. Hapus riwayat transfer antar rekening yang melibatkan akun ini jika ada
+      await supabase
+        .from("account_transfers")
+        .delete()
+        .or(`from_account_id.eq.${id},to_account_id.eq.${id}`);
+
+      // 3. Hapus pemetaan cabang di file sistem
+      const branchMap = getAccountBranches();
+      if (branchMap[String(id)]) {
+        delete branchMap[String(id)];
+        saveAccountBranches(branchMap);
+      }
+
+      // 4. Hapus rekening dari tabel accounts Supabase
+      const { error: delError } = await supabase.from("accounts").delete().eq("id", id);
+      if (delError) {
+        return { success: false, error: { code: delError.code, message: delError.message } };
+      }
+
+      return { 
+        success: true, 
+        message: "Rekening dan SELURUH riwayat mutasinya berhasil dihapus paksa secara permanen!" 
+      };
+    }
+
+    // Normal non-force delete:
     const { count } = await supabase
       .from("account_mutations")
       .select("*", { count: "exact", head: true })
@@ -124,8 +230,18 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
         .select()
         .single();
       if (error) return { success: false, error: { code: error.code, message: error.message } };
-      return { success: true, message: "Rekening dinonaktifkan (karena memiliki riwayat mutasi)" };
+      return { 
+        success: true, 
+        isDeactivated: true,
+        message: "Rekening dinonaktifkan (karena memiliki riwayat mutasi). Khusus Owner dapat menggunakan Hapus Paksa untuk menghapus permanen beserta mutasinya." 
+      };
     } else {
+      const branchMap = getAccountBranches();
+      if (branchMap[String(id)]) {
+        delete branchMap[String(id)];
+        saveAccountBranches(branchMap);
+      }
+
       const { error } = await supabase.from("accounts").delete().eq("id", id);
       if (error) return { success: false, error: { code: error.code, message: error.message } };
       return { success: true, message: "Rekening berhasil dihapus permanen" };

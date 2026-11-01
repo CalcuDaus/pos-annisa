@@ -49,22 +49,26 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
   .post("/", async ({ body }) => {
     if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
 
-    const { type, cashAccountId, digitalAccountId, principalAmount, note } = body;
+    const { type, cashAccountId, digitalAccountId, principalAmount, adminFee: customFee, customerName, customerPhone, note } = body;
     const principal = Number(principalAmount);
 
-    // Calculate fee
-    const { data: tiers } = await supabase
-      .from("fee_tiers")
-      .select("*")
-      .eq("fee_type", "exchange_admin")
-      .eq("is_active", true)
-      .lte("min_amount", principal)
-      .order("min_amount", { ascending: false });
-
     let adminFee = 0;
-    if (tiers && tiers.length > 0) {
-      const match = tiers.find((t) => t.max_amount === null || Number(t.max_amount) >= principal);
-      if (match) adminFee = Number(match.fee_amount);
+    if (customFee !== undefined && customFee !== null && !isNaN(Number(customFee))) {
+      adminFee = Number(customFee);
+    } else {
+      // Calculate fee from tiers
+      const { data: tiers } = await supabase
+        .from("fee_tiers")
+        .select("*")
+        .eq("fee_type", "exchange_admin")
+        .eq("is_active", true)
+        .lte("min_amount", principal)
+        .order("min_amount", { ascending: false });
+
+      if (tiers && tiers.length > 0) {
+        const match = tiers.find((t) => t.max_amount === null || Number(t.max_amount) >= principal);
+        if (match) adminFee = Number(match.fee_amount);
+      }
     }
 
     const totalReceived = principal + adminFee;
@@ -84,6 +88,13 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
       return { success: false, error: { code: "INSUFFICIENT_FUNDS", message: `Uang tunai di laci (${cashAcc.account_name}) tidak cukup!` } };
     }
 
+    // Format customer detail into note if provided
+    let finalNote = note || "";
+    if (customerName || customerPhone) {
+      const custInfo = [customerName, customerPhone].filter(Boolean).join(" - ");
+      finalNote = finalNote ? `[${custInfo}] ${finalNote}` : `[${custInfo}]`;
+    }
+
     // 1. Create transaction
     const { data: exRecord, error: exErr } = await supabase
       .from("exchange_transactions")
@@ -95,7 +106,7 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
         principal_amount: principal,
         admin_fee: adminFee,
         total_received: totalReceived,
-        note,
+        note: finalNote,
       })
       .select()
       .single();

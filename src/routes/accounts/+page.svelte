@@ -19,15 +19,23 @@
     Upload,
     ImageIcon,
     Link,
-    Sparkles
+    Sparkles,
+    Zap,
+    ArrowRight,
+    Store,
+    Globe
   } from "lucide-svelte";
   import { api } from "$lib/api";
+  import { auth } from "$lib/stores/auth.svelte";
+  import { branch } from "$lib/stores/branch.svelte";
   import { alertSuccess, alertError, alertWarning, confirmDialog } from "$lib/swal";
+  import { optimizeImageToWebP, formatBytes, type ImageOptimizationResult } from "$lib/utils/imageOptimizer";
 
   let accounts = $state<any[]>([]);
   let loading = $state(true);
   let searchQuery = $state("");
   let filterStatus = $state<"all" | "active">("all");
+  let filterBranch = $state<string>("all");
 
   // Modals state
   let showAddModal = $state(false);
@@ -39,6 +47,7 @@
   let newInitialBalance = $state(0);
   let newImageUrl = $state("");
   let newIsActive = $state(true);
+  let newBranchId = $state("all");
   let isSubmitting = $state(false);
 
   // Form states for Edit
@@ -46,10 +55,14 @@
   let editAccountName = $state("");
   let editImageUrl = $state("");
   let editIsActive = $state(true);
+  let editBranchId = $state("all");
 
   // Logo Input Mode ('preset' | 'upload' | 'url')
   let addLogoMode = $state<"preset" | "upload" | "url">("preset");
   let editLogoMode = $state<"preset" | "upload" | "url">("preset");
+  let newImageStats = $state<ImageOptimizationResult | null>(null);
+  let editImageStats = $state<ImageOptimizationResult | null>(null);
+  let isOptimizingImage = $state(false);
 
   // Mutations modal state
   let selectedAccount = $state<any>(null);
@@ -87,26 +100,66 @@
     return { label: "Bank Konvensional", color: "var(--palette-rust)", icon: Building2 };
   }
 
+  async function processFileAndOptimize(file: File, isEdit: boolean) {
+    if (!file.type.startsWith("image/") && !file.name.match(/\.(png|jpe?g|webp|gif|svg|bmp|avif)$/i)) {
+      alertWarning("Format Tidak Didukung", "Pastikan file berupa gambar (PNG, JPG, SVG, WebP, dll)");
+      return;
+    }
+
+    try {
+      isOptimizingImage = true;
+      const res = await optimizeImageToWebP(file, { maxWidth: 512, maxHeight: 512, quality: 0.85 });
+      if (isEdit) {
+        editImageUrl = res.dataUrl;
+        editImageStats = res;
+      } else {
+        newImageUrl = res.dataUrl;
+        newImageStats = res;
+      }
+    } catch (err: any) {
+      console.error("Gagal optimasi gambar rekening:", err);
+      alertWarning("Gagal Optimasi Gambar", err?.message || "Gagal mengonversi gambar ke WebP.");
+    } finally {
+      isOptimizingImage = false;
+    }
+  }
+
   function handleFileSelect(e: Event, isEdit: boolean) {
     const target = e.target as HTMLInputElement;
     const file = target.files?.[0];
     if (!file) return;
+    processFileAndOptimize(file, isEdit);
+    target.value = "";
+  }
 
-    if (file.size > 2 * 1024 * 1024) {
-      alertWarning("Ukuran Terlalu Besar", "Ukuran gambar maksimal 2MB");
-      return;
+  function handleDrop(e: DragEvent, isEdit: boolean) {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      processFileAndOptimize(file, isEdit);
     }
+  }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
+  async function convertUrlToWebP(isEdit: boolean) {
+    const currentUrl = isEdit ? editImageUrl : newImageUrl;
+    if (!currentUrl || currentUrl.startsWith("data:image/webp")) return;
+
+    try {
+      isOptimizingImage = true;
+      const res = await optimizeImageToWebP(currentUrl, { maxWidth: 512, maxHeight: 512, quality: 0.85 });
       if (isEdit) {
-        editImageUrl = dataUrl;
+        editImageUrl = res.dataUrl;
+        editImageStats = res;
       } else {
-        newImageUrl = dataUrl;
+        newImageUrl = res.dataUrl;
+        newImageStats = res;
       }
-    };
-    reader.readAsDataURL(file);
+      alertSuccess("Terkonversi ke WebP!", `Gambar berhasil dioptimalkan (-${res.savedPercentage}% lebih hemat).`);
+    } catch (e: any) {
+      alertWarning("CORS / Proteksi Server", "Browser membatasi pengambilan gambar URL karena CORS. Silakan unduh gambar dan upload langsung.");
+    } finally {
+      isOptimizingImage = false;
+    }
   }
 
   async function loadAccounts() {
@@ -144,6 +197,7 @@
         balance: Number(newInitialBalance) || 0,
         image_url: newImageUrl.trim() || undefined,
         is_active: newIsActive,
+        branch_id: newBranchId,
       });
 
       if (res.data?.success) {
@@ -152,6 +206,7 @@
         newInitialBalance = 0;
         newImageUrl = "";
         newIsActive = true;
+        newBranchId = "all";
         showAddModal = false;
         await loadAccounts();
       } else {
@@ -170,6 +225,8 @@
     editAccountName = acc.account_name;
     editImageUrl = acc.image_url || "";
     editIsActive = acc.is_active;
+    editBranchId = acc.branch_id || "all";
+    editImageStats = null;
     showEditModal = true;
   }
 
@@ -179,10 +236,11 @@
 
     isSubmitting = true;
     try {
-      const res = await api.api.v1.accounts({ id: editId }).put({
+      const res = await (api.api.v1.accounts as any)({ id: editId }).put({
         account_name: editAccountName.trim(),
         image_url: editImageUrl.trim() || undefined,
         is_active: editIsActive,
+        branch_id: editBranchId,
       });
 
       if (res.data?.success) {
@@ -223,6 +281,40 @@
     }
   }
 
+  async function handleForceDeleteAccount(acc: any) {
+    if (!auth.isOwner) {
+      alertError("Akses Ditolak", "Fitur Hapus Paksa ini khusus untuk pengguna dengan peran Owner.");
+      return;
+    }
+
+    const confirmed = await confirmDialog({
+      title: "⚠️ HAPUS PAKSA REKENING?",
+      text: `PERINGATAN KHUSUS OWNER: Rekening "${acc.account_name}" beserta SELURUH riwayat mutasinya akan DIHAPUS PERMANEN dari database Supabase. Semua jejak mutasi akun ini akan hilang dan tidak dapat dipulihkan! Lanjutkan?`,
+      isDanger: true,
+      confirmText: "Ya, Hapus Paksa & Semua Mutasi"
+    });
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch(`http://localhost:3001/api/v1/accounts/${acc.id}?force=true&role=owner`, {
+        method: "DELETE",
+        headers: {
+          "x-user-role": "owner"
+        }
+      });
+      const data = await res.json();
+      if (data?.success) {
+        alertSuccess("Berhasil Dihapus Paksa!", data.message || "Rekening dan seluruh mutasinya telah terhapus permanen.");
+        showEditModal = false;
+        await loadAccounts();
+      } else {
+        alertError("Gagal Hapus Paksa", data?.error?.message || "Terjadi kesalahan server");
+      }
+    } catch (err: any) {
+      alertError("Terjadi Kesalahan", err.message);
+    }
+  }
+
   async function openMutationsModal(acc: any) {
     selectedAccount = acc;
     loadingMutations = true;
@@ -245,7 +337,8 @@
     accounts.filter((a) => {
       const matchesSearch = a.account_name.toLowerCase().includes(searchQuery.toLowerCase());
       const matchesStatus = filterStatus === "all" ? true : a.is_active;
-      return matchesSearch && matchesStatus;
+      const matchesBranch = filterBranch === "all" ? true : (a.branch_id === filterBranch);
+      return matchesSearch && matchesStatus && matchesBranch;
     })
   );
 
@@ -257,6 +350,7 @@
 
   onMount(() => {
     loadAccounts();
+    branch.loadBranches();
   });
 </script>
 
@@ -324,7 +418,7 @@
   </div>
 
   <!-- SEARCH & FILTER CONTROLS -->
-  <div class="card" style="padding: 1rem 1.25rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem;">
+  <div class="card accounts-filter-card">
     <div style="position: relative; flex: 1; max-width: 400px;">
       <input 
         bind:value={searchQuery}
@@ -334,7 +428,7 @@
       <Search size={16} class="text-muted" style="position: absolute; right: 12px; top: 12px;" />
     </div>
 
-    <div style="display: flex; gap: 0.5rem; align-items: center;">
+    <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
       <span class="text-xs text-muted font-bold">Filter Status:</span>
       <button 
         type="button" 
@@ -350,6 +444,18 @@
       >
         Hanya Aktif ({totalActive})
       </button>
+
+      <span class="text-xs text-muted font-bold" style="margin-left: 0.5rem;">Cabang:</span>
+      <select 
+        class="select" 
+        style="padding: 0.25rem 0.5rem; font-size: 0.78rem; font-weight: 700; width: auto;"
+        bind:value={filterBranch}
+      >
+        <option value="all">Semua Cabang</option>
+        {#each branch.branches as b}
+          <option value={b.id}>{b.name}</option>
+        {/each}
+      </select>
     </div>
   </div>
 
@@ -397,6 +503,19 @@
               <span class="badge" style="background: rgba(218, 101, 86, 0.12); color: {typeInfo.color}; font-size: 0.68rem;">
                 {typeInfo.label}
               </span>
+              {#if acc.branch_id === 'cabang-1'}
+                <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #059669; font-size: 0.65rem; font-weight: 700;">
+                  Toko 1 (Pusat)
+                </span>
+              {:else if acc.branch_id === 'cabang-2'}
+                <span class="badge" style="background: rgba(59, 130, 246, 0.15); color: #2563eb; font-size: 0.65rem; font-weight: 700;">
+                  Toko 2 (Cabang)
+                </span>
+              {:else}
+                <span class="badge" style="background: rgba(235, 137, 91, 0.15); color: #d97706; font-size: 0.65rem; font-weight: 700;">
+                  Semua Cabang
+                </span>
+              {/if}
             </div>
           </div>
 
@@ -434,10 +553,22 @@
               type="button" 
               class="btn btn-outline btn-sm action-btn delete-btn" 
               onclick={() => handleDeleteAccount(acc)}
-              title={acc.is_active ? "Nonaktifkan / Hapus" : "Hapus Permanen"}
+              title={acc.is_active ? "Nonaktifkan Rekening" : "Hapus Rekening"}
             >
               <Trash2 size={14} />
             </button>
+
+            {#if auth.isOwner}
+              <button 
+                type="button" 
+                class="btn btn-outline btn-sm action-btn force-delete-btn" 
+                onclick={() => handleForceDeleteAccount(acc)}
+                title="HAPUS PAKSA (Khusus Owner): Hapus rekening beserta seluruh riwayat mutasinya sampai tuntas"
+              >
+                <Trash2 size={13} />
+                <span>Paksa</span>
+              </button>
+            {/if}
           </div>
         </div>
       {/each}
@@ -513,10 +644,17 @@
               </div>
 
               <!-- PREVIEW CONTAINER & CONTROLS -->
-              <div class="logo-preview-box">
+              <div 
+                class="logo-preview-box"
+                ondragover={(e) => e.preventDefault()}
+                ondrop={(e) => handleDrop(e, false)}
+                title="Bisa drag & drop file gambar langsung ke sini untuk auto WebP"
+              >
                 <!-- Preview Thumb -->
                 <div class="preview-avatar">
-                  {#if newImageUrl}
+                  {#if isOptimizingImage}
+                    <Zap size={22} class="pulsing-icon text-primary" />
+                  {:else if newImageUrl}
                     <img 
                       src={newImageUrl} 
                       alt="Preview Logo" 
@@ -537,7 +675,7 @@
                           type="button"
                           class="preset-chip" 
                           class:selected={newImageUrl === p.url}
-                          onclick={() => newImageUrl = p.url}
+                          onclick={() => { newImageUrl = p.url; newImageStats = null; }}
                         >
                           <img src={p.url} alt={p.name} class="chip-img" />
                           <span>{p.label}</span>
@@ -545,27 +683,51 @@
                       {/each}
                     </div>
                   {:else if addLogoMode === 'upload'}
-                    <!-- File Upload Input -->
-                    <div style="display: flex; gap: 0.5rem; align-items: center;">
-                      <label class="btn btn-outline btn-sm" style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;">
-                        <Upload size={14} /> Pilih File Gambar
-                        <input 
-                          type="file" 
-                          accept="image/*" 
-                          style="display: none;" 
-                          onchange={(e) => handleFileSelect(e, false)} 
-                        />
-                      </label>
-                      <span class="text-xs text-muted">Maks. 2MB (PNG / JPG / WebP)</span>
+                    <!-- File Upload Input with WebP auto converter -->
+                    <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+                      <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                        <label class="btn btn-primary btn-sm" style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;">
+                          <Upload size={14} /> Upload & Auto WebP
+                          <input 
+                            type="file" 
+                            accept="image/*" 
+                            style="display: none;" 
+                            onchange={(e) => handleFileSelect(e, false)} 
+                            disabled={isOptimizingImage}
+                          />
+                        </label>
+                        <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-size: 0.68rem; font-weight: 700; display: inline-flex; align-items: center; gap: 0.25rem;">
+                          <Zap size={11} strokeWidth={2.5} />
+                          <span>Otomatis Kompresi WebP</span>
+                        </span>
+                      </div>
+                      {#if newImageStats}
+                        <div class="webp-stat-badge">
+                          <CheckCircle2 size={12} class="text-success" />
+                          <span>WebP {formatBytes(newImageStats.optimizedSize)}</span>
+                          <span class="text-success font-bold">(-{newImageStats.savedPercentage}%)</span>
+                        </div>
+                      {/if}
                     </div>
                   {:else}
                     <!-- Direct URL Input -->
-                    <div style="display: flex; gap: 0.5rem; align-items: center;">
+                    <div style="display: flex; gap: 0.4rem; align-items: center;">
                       <input 
                         bind:value={newImageUrl} 
                         class="input text-sm" 
                         placeholder="https://example.com/logo-bank.png" 
                       />
+                      {#if newImageUrl && !newImageUrl.startsWith("data:image/webp")}
+                        <button 
+                          type="button" 
+                          class="btn btn-outline btn-sm" 
+                          style="white-space: nowrap; font-size: 0.72rem;"
+                          onclick={() => convertUrlToWebP(false)}
+                          disabled={isOptimizingImage}
+                        >
+                          <Sparkles size={12} /> WebP
+                        </button>
+                      {/if}
                     </div>
                   {/if}
                 </div>
@@ -576,7 +738,7 @@
                     type="button" 
                     class="btn btn-outline btn-sm" 
                     style="padding: 0.35rem 0.5rem; color: var(--danger);"
-                    onclick={() => newImageUrl = ""}
+                    onclick={() => { newImageUrl = ""; newImageStats = null; }}
                     title="Hapus Logo"
                   >
                     <X size={14} />
@@ -598,6 +760,18 @@
                 placeholder="0" 
               />
               <span class="text-xs text-muted" style="margin-top: 0.25rem;">Jika diisi > 0, otomatis akan dicatat sebagai mutasi Saldo Awal di buku besar.</span>
+            </div>
+
+            <!-- Cabang Penugasan -->
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" for="add-account-branch">Cabang Penugasan</label>
+              <select id="add-account-branch" class="select" bind:value={newBranchId}>
+                <option value="all">Terkonsolidasi (Semua Cabang)</option>
+                {#each branch.branches as b}
+                  <option value={b.id}>Khusus {b.name}</option>
+                {/each}
+              </select>
+              <span class="text-xs text-muted" style="margin-top: 0.25rem;">Tentukan apakah rekening kas/bank ini dapat diakses semua cabang atau khusus untuk kasir cabang tertentu.</span>
             </div>
 
             <!-- Checkbox Aktif -->
@@ -695,10 +869,17 @@
               </div>
 
               <!-- PREVIEW CONTAINER & CONTROLS -->
-              <div class="logo-preview-box">
+              <div 
+                class="logo-preview-box"
+                ondragover={(e) => e.preventDefault()}
+                ondrop={(e) => handleDrop(e, true)}
+                title="Bisa drag & drop file gambar langsung ke sini untuk auto WebP"
+              >
                 <!-- Preview Thumb -->
                 <div class="preview-avatar">
-                  {#if editImageUrl}
+                  {#if isOptimizingImage}
+                    <Zap size={22} class="pulsing-icon text-primary" />
+                  {:else if editImageUrl}
                     <img 
                       src={editImageUrl} 
                       alt="Preview Logo" 
@@ -718,7 +899,7 @@
                           type="button"
                           class="preset-chip" 
                           class:selected={editImageUrl === p.url}
-                          onclick={() => editImageUrl = p.url}
+                          onclick={() => { editImageUrl = p.url; editImageStats = null; }}
                         >
                           <img src={p.url} alt={p.name} class="chip-img" />
                           <span>{p.label}</span>
@@ -726,24 +907,50 @@
                       {/each}
                     </div>
                   {:else if editLogoMode === 'upload'}
-                    <div style="display: flex; gap: 0.5rem; align-items: center;">
-                      <label class="btn btn-outline btn-sm" style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;">
-                        <Upload size={14} /> Ganti File Gambar
-                        <input 
-                          type="file" 
-                          accept="image/*" 
-                          style="display: none;" 
-                          onchange={(e) => handleFileSelect(e, true)} 
-                        />
-                      </label>
-                      <span class="text-xs text-muted">Maks. 2MB</span>
+                    <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+                      <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                        <label class="btn btn-primary btn-sm" style="cursor: pointer; display: flex; align-items: center; gap: 0.4rem;">
+                          <Upload size={14} /> Ganti File & Auto WebP
+                          <input 
+                            type="file" 
+                            accept="image/*" 
+                            style="display: none;" 
+                            onchange={(e) => handleFileSelect(e, true)} 
+                            disabled={isOptimizingImage}
+                          />
+                        </label>
+                        <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: var(--success); font-size: 0.68rem; font-weight: 700; display: inline-flex; align-items: center; gap: 0.25rem;">
+                          <Zap size={11} strokeWidth={2.5} />
+                          <span>Otomatis Kompresi WebP</span>
+                        </span>
+                      </div>
+                      {#if editImageStats}
+                        <div class="webp-stat-badge">
+                          <CheckCircle2 size={12} class="text-success" />
+                          <span>WebP {formatBytes(editImageStats.optimizedSize)}</span>
+                          <span class="text-success font-bold">(-{editImageStats.savedPercentage}%)</span>
+                        </div>
+                      {/if}
                     </div>
                   {:else}
-                    <input 
-                      bind:value={editImageUrl} 
-                      class="input text-sm" 
-                      placeholder="https://example.com/logo-bank.png" 
-                    />
+                    <div style="display: flex; gap: 0.4rem; align-items: center;">
+                      <input 
+                        bind:value={editImageUrl} 
+                        class="input text-sm" 
+                        placeholder="https://example.com/logo-bank.png" 
+                      />
+                      {#if editImageUrl && !editImageUrl.startsWith("data:image/webp")}
+                        <button 
+                          type="button" 
+                          class="btn btn-outline btn-sm" 
+                          style="white-space: nowrap; font-size: 0.72rem;"
+                          onclick={() => convertUrlToWebP(true)}
+                          disabled={isOptimizingImage}
+                        >
+                          <Sparkles size={12} /> WebP
+                        </button>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
 
@@ -752,7 +959,7 @@
                     type="button" 
                     class="btn btn-outline btn-sm" 
                     style="padding: 0.35rem 0.5rem; color: var(--danger);"
-                    onclick={() => editImageUrl = ""}
+                    onclick={() => { editImageUrl = ""; editImageStats = null; }}
                     title="Hapus Logo"
                   >
                     <X size={14} />
@@ -773,15 +980,42 @@
                 Status Rekening Aktif
               </label>
             </div>
+
+            <!-- Cabang Penugasan -->
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" for="edit-account-branch">Cabang Penugasan</label>
+              <select id="edit-account-branch" class="select" bind:value={editBranchId}>
+                <option value="all">Terkonsolidasi (Semua Cabang)</option>
+                {#each branch.branches as b}
+                  <option value={b.id}>Khusus {b.name}</option>
+                {/each}
+              </select>
+            </div>
           </div>
 
-          <div class="modal-footer">
-            <button type="button" class="btn btn-outline" onclick={() => showEditModal = false}>
-              Batal
-            </button>
-            <button type="submit" class="btn btn-primary" disabled={isSubmitting}>
-              {isSubmitting ? "Menyimpan..." : "Simpan Perubahan"}
-            </button>
+          <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+              {#if auth.isOwner && editId}
+                <button 
+                  type="button" 
+                  class="btn btn-outline btn-sm" 
+                  style="color: var(--danger); border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08);"
+                  onclick={() => handleForceDeleteAccount({ id: editId, account_name: editAccountName, balance: 0 })}
+                  title="HAPUS PAKSA (Khusus Owner): Hapus permanen rekening & semua mutasi"
+                >
+                  <Trash2 size={14} />
+                  <span>Hapus Paksa & Mutasi (Owner)</span>
+                </button>
+              {/if}
+            </div>
+            <div style="display: flex; gap: 0.5rem;">
+              <button type="button" class="btn btn-outline" onclick={() => showEditModal = false}>
+                Batal
+              </button>
+              <button type="submit" class="btn btn-primary" disabled={isSubmitting}>
+                {isSubmitting ? "Menyimpan..." : "Simpan Perubahan"}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -887,6 +1121,31 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .accounts-filter-card {
+    padding: 1rem 1.25rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 640px) {
+    .header-section {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .accounts-filter-card {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .accounts-filter-card > div:first-child {
+      max-width: 100% !important;
+    }
   }
 
   .page-title {
@@ -997,6 +1256,22 @@
     background: rgba(239, 68, 68, 0.1);
   }
 
+  .force-delete-btn {
+    flex: 0 0 auto;
+    color: #ef4444 !important;
+    border-color: rgba(239, 68, 68, 0.4) !important;
+    background: rgba(239, 68, 68, 0.08) !important;
+    font-weight: 800;
+    padding: 0.45rem 0.65rem;
+    gap: 0.3rem;
+  }
+  .force-delete-btn:hover {
+    background: #ef4444 !important;
+    color: #ffffff !important;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(239, 68, 68, 0.35);
+  }
+
   /* --- LOGO PREVIEW & PRESET SELECTOR IN MODAL --- */
   .logo-preview-box {
     display: flex;
@@ -1074,5 +1349,27 @@
     align-items: center;
     justify-content: center;
     overflow: hidden;
+  }
+
+  .webp-stat-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--text-main);
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+  }
+
+  .pulsing-icon {
+    animation: iconPulse 1s infinite alternate ease-in-out;
+  }
+
+  @keyframes iconPulse {
+    from { transform: scale(0.9); opacity: 0.7; }
+    to { transform: scale(1.15); opacity: 1; }
   }
 </style>

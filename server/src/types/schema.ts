@@ -1,6 +1,6 @@
 import { t } from "elysia";
 
-export const ApiResponseSchema = <T extends any>(dataSchema: T) =>
+export const ApiResponseSchema = (dataSchema: any) =>
   t.Object({
     success: t.Boolean(),
     data: t.Optional(dataSchema),
@@ -31,6 +31,9 @@ export const ExchangeRequestSchema = t.Object({
   cashAccountId: t.Numeric(),
   digitalAccountId: t.Numeric(),
   principalAmount: t.Numeric(),
+  adminFee: t.Optional(t.Numeric()),
+  customerName: t.Optional(t.String()),
+  customerPhone: t.Optional(t.String()),
   note: t.Optional(t.String()),
 });
 
@@ -55,6 +58,7 @@ export const AccountCreateSchema = t.Object({
   balance: t.Optional(t.Numeric()),
   image_url: t.Optional(t.String()),
   is_active: t.Optional(t.Boolean()),
+  branch_id: t.Optional(t.String()),
 });
 
 export const AccountUpdateSchema = t.Object({
@@ -62,4 +66,5 @@ export const AccountUpdateSchema = t.Object({
   balance: t.Optional(t.Numeric()),
   image_url: t.Optional(t.String()),
   is_active: t.Optional(t.Boolean()),
+  branch_id: t.Optional(t.String()),
 });

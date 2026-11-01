@@ -6,7 +6,7 @@
         "c:\\Users\\mhdfi\\.antigravity-ide\\extensions\\dawoodahmad.brainsync-3.0.12-universal\\dist\\mcp-server.js"
       ],
       "env": {
-        "BRAINSYNC_ENV_FILE": "C:\\Users\\mhdfi\\.bsync_core\\pos-annisa\\mcp-secret-env.json"
+        "BRAINSYNC_ENV_FILE": "C:\\Users\\mhdfi\\.brainsync\\pos-annisa\\mcp-secret-env.json"
       }
     }
   }

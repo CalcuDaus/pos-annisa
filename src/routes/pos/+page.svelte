@@ -10,13 +10,20 @@
     RotateCcw, 
     Sparkles,
     UserCheck,
-    Check
+    Check,
+    Store,
+    X,
+    Package,
+    ShoppingCart
   } from "lucide-svelte";
   import { api } from "$lib/api";
   import { cart } from "$lib/stores/cart.svelte";
+  import { branch } from "$lib/stores/branch.svelte";
+  import { auth } from "$lib/stores/auth.svelte";
   import ReceiptModal from "$lib/components/ReceiptModal.svelte";
   import { alertSuccess, alertError, alertWarning } from "$lib/swal";
 
+  let activeMobileTab = $state<"catalog" | "cart">("catalog");
   let barcodeInput = $state("");
   let searchQuery = $state("");
   let products = $state<any[]>([]);
@@ -39,9 +46,10 @@
 
   async function loadInitialData() {
     try {
+      const targetBranch = branch.activeBranchId === "all" ? "cabang-1" : branch.activeBranchId;
       const [pRes, aRes] = await Promise.all([
-        api.api.v1.products.get(),
-        api.api.v1.accounts.get(),
+        (api.api.v1.products as any).get({ query: { branchId: targetBranch } }),
+        (api.api.v1.accounts as any).get({ query: { branchId: targetBranch } }),
       ]);
       if (pRes.data?.success && pRes.data.data) {
         products = pRes.data.data;
@@ -54,6 +62,12 @@
       console.error("Failed to load products/accounts:", e);
     }
   }
+
+  $effect(() => {
+    // Re-fetch products and accounts when active branch changes
+    const _ = branch.activeBranchId;
+    loadInitialData();
+  });
 
   async function handleBarcodeSubmit(e: Event) {
     e.preventDefault();
@@ -99,14 +113,16 @@
 
     isSubmitting = true;
     try {
+      const activeBranch = branch.activeBranchId === "all" ? "cabang-1" : branch.activeBranchId;
       const payload = {
         accountId: selectedAccountId,
         paymentMethod: selectedPaymentMethod,
         payment: Number(cashTender),
         items: cart.items.map((i) => ({ productId: i.id, quantity: i.quantity })),
+        branchId: activeBranch
       };
 
-      const res = await api.api.v1.pos.checkout.post(payload);
+      const res = await (api.api.v1.pos.checkout as any).post(payload);
       if (res.data?.success && res.data.data) {
         lastInvoiceData = {
           invoice: res.data.data.invoice,
@@ -157,12 +173,39 @@
   );
 </script>
 
-<div style="display: grid; grid-template-columns: 1fr 380px; gap: 1.25rem; height: calc(100vh - var(--navbar-height) - 3rem);">
+<!-- Mobile Tab Switcher (Visible only on mobile <= 768px) -->
+<div class="pos-mobile-nav">
+  <button 
+    type="button" 
+    class="pos-mobile-tab-btn" 
+    class:is-active={activeMobileTab === 'catalog'}
+    onclick={() => activeMobileTab = 'catalog'}
+  >
+    <Package size={16} /> Katalog ({filteredProducts.length})
+  </button>
+  <button 
+    type="button" 
+    class="pos-mobile-tab-btn" 
+    class:is-active={activeMobileTab === 'cart'}
+    onclick={() => activeMobileTab = 'cart'}
+  >
+    <ShoppingCart size={16} /> Keranjang ({cart.totalCount}) &bull; {formatRp(cart.total)}
+  </button>
+</div>
+
+<div class="pos-layout">
   <!-- Left Side: Catalog & Search -->
-  <div style="display: flex; flex-direction: column; gap: 1rem; min-height: 0;">
-    <!-- Scanner Bar -->
-    <div class="card" style="padding: 0.85rem 1.25rem;">
-      <form onsubmit={handleBarcodeSubmit} style="display: flex; gap: 0.75rem; align-items: center;">
+  <div class="pos-catalog-column" class:pos-col-active={activeMobileTab === 'catalog'}>
+    <!-- Scanner Bar with Store Context -->
+    <div class="card" style="padding: 0.85rem 1.25rem; display: flex; flex-direction: column; gap: 0.5rem;">
+      <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem;">
+        <span style="font-weight: 700; color: var(--text-muted);">LOKASI TRANSAKSI KASIR:</span>
+        <span class="badge" style="background: rgba(218, 101, 86, 0.15); color: var(--palette-coral); font-weight: 800; border: 1px solid rgba(218, 101, 86, 0.3); display: inline-flex; align-items: center; gap: 0.35rem;">
+          <Store size={13} />
+          <span>{branch.activeBranchName}</span>
+        </span>
+      </div>
+      <form onsubmit={handleBarcodeSubmit} class="pos-scanner-form">
         <div style="position: relative; flex: 1;">
           <input 
             bind:this={barcodeRef}
@@ -181,8 +224,8 @@
 
     <!-- Product Search & Grid -->
     <div class="card" style="flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 1rem;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
-        <div style="position: relative; width: 300px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
+        <div class="pos-search-box">
           <input 
             bind:value={searchQuery}
             class="input text-sm" 
@@ -201,10 +244,19 @@
             style="padding: 0.85rem; text-align: left; cursor: pointer; display: flex; flex-direction: column; justify-content: space-between; gap: 0.5rem;"
             onclick={() => cart.addItem(p)}
           >
-            <div>
-              <div class="badge badge-primary text-xs" style="margin-bottom: 0.25rem;">{p.category?.name || 'Umum'}</div>
-              <h4 style="font-size: 0.9rem; line-height: 1.3; font-weight: 700; color: var(--text-main);">{p.name}</h4>
-              <p class="font-mono text-xs text-muted">{p.barcode}</p>
+            <div style="display: flex; gap: 0.65rem; align-items: flex-start;">
+              {#if p.image_url}
+                <img 
+                  src={p.image_url} 
+                  alt={p.name} 
+                  style="width: 42px; height: 42px; object-fit: contain; border-radius: 8px; background: var(--bg-surface); padding: 2px; border: 1px solid var(--border-subtle); box-shadow: var(--shadow-raised); flex-shrink: 0;" 
+                />
+              {/if}
+              <div style="flex: 1; min-width: 0;">
+                <div class="badge badge-primary text-xs" style="margin-bottom: 0.25rem;">{p.category?.name || 'Umum'}</div>
+                <h4 style="font-size: 0.9rem; line-height: 1.3; font-weight: 700; color: var(--text-main);">{p.name}</h4>
+                <p class="font-mono text-xs text-muted">{p.barcode}</p>
+              </div>
             </div>
             <div style="display: flex; justify-content: space-between; align-items: flex-end; border-top: 1px solid var(--border-subtle); padding-top: 0.4rem;">
               <span class="font-mono font-bold text-success" style="font-size: 1rem;">{formatRp(p.price)}</span>
@@ -217,7 +269,7 @@
   </div>
 
   <!-- Right Side: Cashier Cart -->
-  <div class="card" style="display: flex; flex-direction: column; padding: 1.25rem; min-height: 0;">
+  <div class="card pos-cart-column" class:pos-col-active={activeMobileTab === 'cart'}>
     <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-subtle); padding-bottom: 0.75rem;">
       <h3 style="font-size: 1.15rem; font-weight: 800;">Keranjang Kasir</h3>
       <span class="badge badge-primary">{cart.totalCount} Item</span>
@@ -305,7 +357,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 style="font-size: 1.2rem; font-weight: 800;">Konfirmasi Pembayaran Kasir</h3>
-        <button class="btn btn-outline btn-sm" onclick={() => showPayModal = false}>✕</button>
+        <button class="btn btn-outline btn-sm" onclick={() => showPayModal = false} style="padding: 0.25rem 0.5rem; display: flex; align-items: center; justify-content: center;"><X size={15} /></button>
       </div>
 
       <div class="modal-body" style="display: flex; flex-direction: column; gap: 1rem;">
@@ -388,3 +440,109 @@
   invoiceData={lastInvoiceData} 
   onClose={() => showReceiptModal = false} 
 />
+
+<style>
+  .pos-mobile-nav {
+    display: none;
+    gap: 0.5rem;
+    background: var(--bg-surface);
+    padding: 0.35rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    margin-bottom: 0.75rem;
+    box-shadow: var(--shadow-raised);
+  }
+
+  .pos-mobile-tab-btn {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    padding: 0.65rem 0.5rem;
+    font-size: 0.8rem;
+    font-weight: 700;
+    border-radius: var(--radius-sm);
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+
+  .pos-mobile-tab-btn.is-active {
+    background: var(--primary-gradient);
+    color: #ffffff;
+    box-shadow: var(--shadow-btn);
+  }
+
+  .pos-layout {
+    display: grid;
+    grid-template-columns: 1fr 380px;
+    gap: 1.25rem;
+    height: calc(100vh - var(--navbar-height) - 3rem);
+  }
+
+  .pos-catalog-column {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-height: 0;
+  }
+
+  .pos-cart-column {
+    display: flex;
+    flex-direction: column;
+    padding: 1.25rem;
+    min-height: 0;
+  }
+
+  .pos-scanner-form {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+  }
+
+  .pos-search-box {
+    position: relative;
+    width: 300px;
+  }
+
+  @media (max-width: 1024px) {
+    .pos-layout {
+      grid-template-columns: 1fr 320px;
+      gap: 1rem;
+      height: calc(100vh - var(--navbar-height) - 2rem);
+    }
+  }
+
+  @media (max-width: 768px) {
+    .pos-mobile-nav {
+      display: flex;
+    }
+
+    .pos-layout {
+      display: flex;
+      flex-direction: column;
+      height: auto;
+    }
+
+    .pos-catalog-column, .pos-cart-column {
+      display: none;
+    }
+
+    .pos-catalog-column.pos-col-active,
+    .pos-cart-column.pos-col-active {
+      display: flex;
+    }
+
+    .pos-search-box {
+      width: 100%;
+    }
+
+    .pos-scanner-form {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>

@@ -1,7 +1,7 @@
 
 
 # Project Memory — pos-annisa
-> 27 notes | Score threshold: >40
+> 23 notes | Score threshold: >40
 
 ## Safety — Never Run Destructive Commands
 
@@ -18,28 +18,16 @@
 
 **Stack:** TypeScript
 
-## Important Warnings
+## 📝 NOTE: 1 uncommitted file(s) in working tree.\n\n## Project Standards
 
-- **Low cohesion detected in Domain Cluster 1** — Cluster 1 (12 nodes) has a very low cohesion score (0.08). This sugges
-
-## Active: `.`
-
-- **convention in .gitignore**
-- **🟢 Edited .env (21 changes, 16min)**
-- **convention in .gitignore**
-- **convention in .gitignore**
-- **convention in .gitignore**
-
-## Project Standards
-
-- convention in .gitignore
-- convention in .gitignore
-- convention in .gitignore
 - convention in .gitignore
 - Enable strict mode in tsconfig.json
 - Prefer Array methods (map, filter, reduce) over manual loops
 - Use template literals for string interpolation, not concatenation
 - Use optional chaining (?.) and nullish coalescing (??) for safe access
+- Use const by default, let when reassignment needed, never var
+- Version your API from day 1 (/api/v1/)
+- Use consistent response format across all endpoints
 
 ## Verified Best Practices
 

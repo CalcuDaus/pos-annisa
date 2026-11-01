@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Users, Plus } from "lucide-svelte";
+  import { Users, Plus, X } from "lucide-svelte";
   import { api } from "$lib/api";
   import { alertSuccess, alertError } from "$lib/swal";
 
@@ -39,7 +39,7 @@
 </script>
 
 <div style="display: flex; flex-direction: column; gap: 1.5rem;">
-  <div style="display: flex; justify-content: space-between; align-items: center;">
+  <div class="page-header">
     <div>
       <h1 style="font-size: 1.75rem; font-weight: 800;">Data Pelanggan & Nasabah</h1>
       <p style="color: var(--text-muted); font-size: 0.875rem;">Manajemen data kontak pelanggan untuk piutang dan titipan dana.</p>
@@ -78,7 +78,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 style="font-size: 1.15rem; font-weight: 700;">Tambah Pelanggan Baru</h3>
-        <button class="btn btn-outline btn-sm" onclick={() => showModal = false}>✕</button>
+        <button class="btn btn-outline btn-sm" onclick={() => showModal = false} style="padding: 0.25rem 0.5rem; display: flex; align-items: center; justify-content: center;"><X size={15} /></button>
       </div>
       <form onsubmit={handleAddCustomer}>
         <div class="modal-body" style="display: flex; flex-direction: column; gap: 0.75rem;">

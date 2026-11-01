@@ -1,73 +1,353 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ArrowLeftRight, Check, Sparkles } from "lucide-svelte";
+  import { 
+    ArrowLeftRight, 
+    Check, 
+    Sparkles, 
+    Coins, 
+    Wallet, 
+    CreditCard, 
+    Building2, 
+    Search, 
+    Filter, 
+    ChevronLeft, 
+    ChevronRight, 
+    Calendar, 
+    RefreshCw, 
+    Receipt, 
+    AlertCircle, 
+    ArrowRight,
+    Printer,
+    Share2,
+    X,
+    User,
+    Phone,
+    Calculator,
+    Plus,
+    RotateCcw,
+    CheckCircle2,
+    AlertTriangle,
+    TrendingUp
+  } from "lucide-svelte";
   import { api } from "$lib/api";
   import { alertSuccess, alertError } from "$lib/swal";
+  import { branch } from "$lib/stores/branch.svelte";
+  import { auth } from "$lib/stores/auth.svelte";
 
+  // Form States
   let type = $state<"cash_to_digital" | "digital_to_cash">("cash_to_digital");
   let principalAmount = $state<number>(100000);
-  let cashAccountId = $state<number>(1);
-  let digitalAccountId = $state<number>(2);
+  let selectedAccountId = $state<number>(0);
+  let customerName = $state("");
+  let customerPhone = $state("");
   let note = $state("");
 
-  let feeInfo = $state({ fee: 3000, total: 103000 });
+  // Fee Calculation & Custom Fee Override
+  let feeMode = $state<"auto" | "custom">("auto");
+  let customFeeInput = $state<number>(3000);
+  let calculatedFee = $state<number>(3000);
+  let isSubmitting = $state(false);
+  let loadingData = $state(true);
+
+  // Accounts & History
   let accounts = $state<any[]>([]);
   let history = $state<any[]>([]);
-  let isSubmitting = $state(false);
+
+  // Receipt Modal State
+  let showReceiptModal = $state(false);
+  let lastTransactionReceipt = $state<any>(null);
+
+  // Quick Amount Suggestions (Super Lengkap)
+  const quickAmountSuggestions = [
+    { label: "20 Rb", val: 20000 },
+    { label: "50 Rb", val: 50000 },
+    { label: "100 Rb", val: 100000 },
+    { label: "150 Rb", val: 150000 },
+    { label: "200 Rb", val: 200000 },
+    { label: "250 Rb", val: 250000 },
+    { label: "300 Rb", val: 300000 },
+    { label: "500 Rb", val: 500000 },
+    { label: "750 Rb", val: 750000 },
+    { label: "1 Jt", val: 1000000 },
+    { label: "1.5 Jt", val: 1500000 },
+    { label: "2 Jt", val: 2000000 },
+    { label: "2.5 Jt", val: 2500000 },
+    { label: "3 Jt", val: 3000000 },
+    { label: "5 Jt", val: 5000000 },
+  ];
+
+  // Quick Fee Suggestions
+  const quickFeePresets = [
+    { label: "Otomatis", mode: "auto", val: 0 },
+    { label: "Gratis (Rp 0)", mode: "custom", val: 0 },
+    { label: "Rp 2.000", mode: "custom", val: 2000 },
+    { label: "Rp 3.000", mode: "custom", val: 3000 },
+    { label: "Rp 5.000", mode: "custom", val: 5000 },
+    { label: "Rp 10.000", mode: "custom", val: 10000 },
+  ];
+
+  // History Filter & Pagination States (5 Hari Terakhir)
+  let filterType = $state<"all" | "cash_to_digital" | "digital_to_cash">("all");
+  let searchQuery = $state("");
+  let currentPage = $state(1);
+  const itemsPerPage = 6;
+
+  // Cutoff 5 Hari Terakhir
+  function getFiveDaysAgo(): Date {
+    const d = new Date();
+    d.setDate(d.getDate() - 5);
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  const fiveDaysCutoff = getFiveDaysAgo();
+  const fiveDaysFormatted = new Intl.DateTimeFormat("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric"
+  }).format(fiveDaysCutoff);
 
   function formatRp(val: number) {
-    return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val);
+    return new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(val || 0);
   }
 
+  function isCashAccount(name: string): boolean {
+    const lower = (name || "").toLowerCase();
+    return lower.includes("kas") || lower.includes("tunai") || lower.includes("laci");
+  }
+
+  function getAccountIcon(name: string) {
+    const lower = (name || "").toLowerCase();
+    if (lower.includes("kas") || lower.includes("tunai") || lower.includes("laci")) return Coins;
+    if (lower.includes("dana") || lower.includes("gopay") || lower.includes("ovo") || lower.includes("shopeepay")) return Wallet;
+    if (lower.includes("seabank") || lower.includes("jago") || lower.includes("blu") || lower.includes("digital")) return CreditCard;
+    return Building2;
+  }
+
+  // Active fee calculation
+  let activeAdminFee = $derived(
+    feeMode === "custom" ? Number(customFeeInput || 0) : calculatedFee
+  );
+  let totalTransaction = $derived(
+    Number(principalAmount || 0) + activeAdminFee
+  );
+
+  // Accounts filtering
+  let activeAccounts = $derived(accounts.filter(a => a.is_active));
+  let displayAccounts = $derived(
+    activeAccounts.length > 0 ? activeAccounts : accounts
+  );
+
+  let currentSelectedAccount = $derived(
+    accounts.find(a => a.id === selectedAccountId) || displayAccounts[0]
+  );
+
+  // Balance sufficiency check
+  let isBalanceInsufficient = $derived.by(() => {
+    if (!currentSelectedAccount) return false;
+    if (type === "cash_to_digital") {
+      // Kasir mentransfer saldo digital keluar ke nasabah
+      return Number(currentSelectedAccount.balance || 0) < Number(principalAmount || 0);
+    }
+    return false;
+  });
+
+  // Filter 5 Hari Terakhir
+  let last5DaysHistory = $derived(
+    history.filter((ex) => {
+      if (!ex.created_at) return true;
+      const exDate = new Date(ex.created_at);
+      return exDate >= fiveDaysCutoff;
+    })
+  );
+
+  // Today stats for cashier summary
+  let todaySummary = $derived.by(() => {
+    const todayStr = new Date().toISOString().split("T")[0];
+    const todayItems = history.filter(h => (h.created_at || "").startsWith(todayStr));
+    const count = todayItems.length;
+    const volume = todayItems.reduce((s, h) => s + Number(h.principal_amount || 0), 0);
+    const profit = todayItems.reduce((s, h) => s + Number(h.admin_fee || 0), 0);
+    return { count, volume, profit };
+  });
+
+  // Search & Type filter
+  let filteredHistory = $derived(
+    last5DaysHistory.filter((ex) => {
+      if (filterType !== "all" && ex.type !== filterType) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const matchRef = (ex.reference_no || "").toLowerCase().includes(q);
+        const matchNote = (ex.note || "").toLowerCase().includes(q);
+        const matchCash = (ex.cash_account?.account_name || "").toLowerCase().includes(q);
+        const matchDig = (ex.digital_account?.account_name || "").toLowerCase().includes(q);
+        if (!matchRef && !matchNote && !matchCash && !matchDig) {
+          return false;
+        }
+      }
+      return true;
+    })
+  );
+
+  let totalPages = $derived(Math.max(1, Math.ceil(filteredHistory.length / itemsPerPage)));
+  let paginatedHistory = $derived(
+    filteredHistory.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage)
+  );
+
+  $effect(() => {
+    filterType;
+    searchQuery;
+    currentPage = 1;
+  });
+
   async function calculateFee() {
-    if (!principalAmount || principalAmount <= 0) return;
+    if (!principalAmount || principalAmount <= 0) {
+      calculatedFee = 0;
+      return;
+    }
     try {
       const res = await api.api.v1.exchanges["calculate-fee"].get({ query: { amount: principalAmount } });
       if (res.data?.success && res.data.data) {
-        feeInfo = res.data.data;
+        calculatedFee = res.data.data.fee;
+        if (feeMode === "auto") {
+          customFeeInput = res.data.data.fee;
+        }
       }
     } catch (e) {
-      console.error(e);
+      console.error("Gagal hitung fee:", e);
+    }
+  }
+
+  function setAmount(val: number) {
+    principalAmount = val;
+    calculateFee();
+  }
+
+  function addAmount(delta: number) {
+    principalAmount = Math.max(0, (principalAmount || 0) + delta);
+    calculateFee();
+  }
+
+  function setFeePreset(preset: typeof quickFeePresets[0]) {
+    feeMode = preset.mode as any;
+    if (preset.mode === "custom") {
+      customFeeInput = preset.val;
+    } else {
+      calculateFee();
     }
   }
 
   async function loadData() {
+    loadingData = true;
     try {
+      const queryParam: any = { all: "true" };
+      if (branch.activeBranchId && branch.activeBranchId !== "all") {
+        queryParam.branchId = branch.activeBranchId;
+      }
       const [accRes, exRes] = await Promise.all([
-        api.api.v1.accounts.get(),
+        (api.api.v1.accounts as any).get({ query: queryParam }),
         api.api.v1.exchanges.get(),
       ]);
-      if (accRes.data?.success && accRes.data.data) {
+      if (accRes.data?.success && Array.isArray(accRes.data.data)) {
         accounts = accRes.data.data;
-        if (accounts.length >= 2) {
-          cashAccountId = accounts[0].id;
-          digitalAccountId = accounts[1].id;
+        if (!selectedAccountId || !accounts.some(a => a.id === selectedAccountId)) {
+          const defaultAcc = accounts.find(a => !isCashAccount(a.account_name) && a.is_active) 
+            || accounts.find(a => a.is_active) 
+            || accounts[0];
+          if (defaultAcc) selectedAccountId = defaultAcc.id;
         }
       }
       if (exRes.data?.success && exRes.data.data) {
         history = exRes.data.data;
       }
     } catch (e) {
-      console.error(e);
+      console.error("Gagal muat data exchange:", e);
+    } finally {
+      loadingData = false;
     }
   }
 
+  $effect(() => {
+    const _ = branch.activeBranchId;
+    loadData();
+  });
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
+    if (!principalAmount || principalAmount <= 0) {
+      alertError("Nominal Tidak Valid", "Masukkan nominal pertukaran di atas Rp 0.");
+      return;
+    }
+
+    if (accounts.length === 0) {
+      alertError("Belum Ada Rekening", "Silakan buat rekening di menu Rekening & Kas terlebih dahulu.");
+      return;
+    }
+
     isSubmitting = true;
+
+    // Resolve cash and digital accounts for the backend ledger
+    const primaryCashAcc = accounts.find(a => isCashAccount(a.account_name) && a.is_active) 
+      || accounts.find(a => isCashAccount(a.account_name)) 
+      || accounts[0];
+
+    const primaryDigitalAcc = accounts.find(a => !isCashAccount(a.account_name) && a.is_active) 
+      || accounts.find(a => !isCashAccount(a.account_name)) 
+      || accounts[1] 
+      || accounts[0];
+
+    let resolvedCashAccountId = primaryCashAcc.id;
+    let resolvedDigitalAccountId = primaryDigitalAcc.id;
+
+    const selectedAcc = accounts.find(a => a.id === selectedAccountId);
+    if (selectedAcc) {
+      if (isCashAccount(selectedAcc.account_name)) {
+        resolvedCashAccountId = selectedAcc.id;
+        if (resolvedCashAccountId === resolvedDigitalAccountId) {
+          resolvedDigitalAccountId = accounts.find(a => a.id !== resolvedCashAccountId)?.id || resolvedDigitalAccountId;
+        }
+      } else {
+        resolvedDigitalAccountId = selectedAcc.id;
+        if (resolvedCashAccountId === resolvedDigitalAccountId) {
+          resolvedCashAccountId = accounts.find(a => a.id !== resolvedDigitalAccountId)?.id || resolvedCashAccountId;
+        }
+      }
+    }
+
     try {
       const res = await api.api.v1.exchanges.post({
         type,
-        cashAccountId,
-        digitalAccountId,
+        cashAccountId: resolvedCashAccountId,
+        digitalAccountId: resolvedDigitalAccountId,
         principalAmount: Number(principalAmount),
+        adminFee: activeAdminFee,
+        customerName: customerName.trim() || undefined,
+        customerPhone: customerPhone.trim() || undefined,
         note,
       });
 
       if (res.data?.success) {
-        alertSuccess("Tukar Saldo Sukses!", "Transaksi berhasil dengan Ref: " + res.data.data?.referenceNo);
+        const refNo = res.data.data?.referenceNo || `EX-${Date.now()}`;
+        lastTransactionReceipt = {
+          referenceNo: refNo,
+          type,
+          accountName: currentSelectedAccount?.account_name || 'Rekening Kasir',
+          principal: principalAmount,
+          fee: activeAdminFee,
+          total: totalTransaction,
+          customerName: customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          note: note.trim(),
+          createdAt: new Date().toISOString()
+        };
+        showReceiptModal = true;
+
+        // Reset form
+        customerName = "";
+        customerPhone = "";
         note = "";
-        loadData();
+        await loadData();
       } else {
         alertError("Gagal Transaksi", res.data?.error?.message || "Kesalahan transaksi");
       }
@@ -78,143 +358,1545 @@
     }
   }
 
+  function shareReceiptWhatsApp(receipt: any) {
+    const custPhone = receipt.customerPhone || "";
+    const cleanPhone = custPhone.replace(/[^0-9]/g, "").replace(/^0/, "62");
+    const storeName = branch.activeBranchName || "POS-Annisa";
+    const refNo = receipt.referenceNo || receipt.reference_no;
+    const waktu = new Date(receipt.createdAt || receipt.created_at || Date.now()).toLocaleString("id-ID");
+    const tipeText = receipt.type === "cash_to_digital" ? "Setor Tunai / Transfer Digital" : "Tarik Tunai Saldo";
+    const akun = receipt.accountName || receipt.digital_account?.account_name || "Kasir Toko";
+
+    const text = `*BUKTI TRANSAKSI AGEN - ${storeName.toUpperCase()}*\n` +
+      `--------------------------------\n` +
+      `No. Ref   : ${refNo}\n` +
+      `Waktu     : ${waktu}\n` +
+      `Layanan   : ${tipeText}\n` +
+      `Akun/Bank : ${akun}\n` +
+      (receipt.customerName ? `Pelanggan : ${receipt.customerName}\n` : "") +
+      `--------------------------------\n` +
+      `Nominal   : ${formatRp(receipt.principal || receipt.principal_amount)}\n` +
+      `Biaya Adm : ${formatRp(receipt.fee || receipt.admin_fee)}\n` +
+      `*TOTAL     : ${formatRp(receipt.total || receipt.total_received)}*\n` +
+      `--------------------------------\n` +
+      `Terima kasih telah bertransaksi di ${storeName}.\nSimpan struk ini sebagai bukti pembayaran resmi.`;
+
+    const url = cleanPhone 
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, "_blank");
+  }
+
+  function printReceipt() {
+    window.print();
+  }
+
+  function openReceiptForHistory(ex: any) {
+    lastTransactionReceipt = {
+      referenceNo: ex.reference_no,
+      type: ex.type,
+      accountName: ex.digital_account?.account_name || ex.cash_account?.account_name || 'Rekening',
+      principal: ex.principal_amount,
+      fee: ex.admin_fee,
+      total: ex.total_received,
+      customerName: "",
+      customerPhone: "",
+      note: ex.note || "",
+      createdAt: ex.created_at
+    };
+    showReceiptModal = true;
+  }
+
   onMount(() => {
     loadData();
     calculateFee();
   });
 </script>
 
-<div style="display: flex; flex-direction: column; gap: 1.5rem;">
-  <div>
-    <h1 style="font-size: 1.75rem; font-weight: 800;">Tukar Saldo (Exchange Counter)</h1>
-    <p style="color: var(--text-muted); font-size: 0.875rem;">
-      Pertukaran uang tunai ke saldo digital (SeaBank/DANA/BCA) atau sebaliknya dengan kalkulasi otomatis biaya admin.
-    </p>
+<svelte:head>
+  <title>Tukar Saldo & Jasa Agen | POS-Annisa</title>
+</svelte:head>
+
+<div class="exchange-page-wrapper">
+  <!-- PAGE HEADER -->
+  <div class="exchange-header">
+    <div>
+      <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.25rem;">
+        <h1 class="page-title">Tukar Saldo & Jasa Agen</h1>
+        <span class="active-badge font-mono">
+          <Sparkles size={11} /> FITUR SUPER LENGKAP
+        </span>
+      </div>
+      <p class="page-subtitle">
+        Pusat transaksi tarik tunai, setor tunai, top-up e-wallet (DANA, BCA, BRI Link, SeaBank), dan pertukaran saldo dengan kalkulasi fee otomatis & cetak struk kasir.
+      </p>
+    </div>
+
+    <button type="button" class="btn btn-outline" onclick={loadData} title="Perbarui data terbaru">
+      <RefreshCw size={15} class={loadingData ? "spinning" : ""} /> Refresh
+    </button>
   </div>
 
-  <div style="display: grid; grid-template-columns: 480px 1fr; gap: 1.5rem;">
-    <!-- Form Card -->
-    <div class="card">
-      <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1.25rem;">Form Transaksi Tukar Saldo</h3>
-      
-      <form onsubmit={handleSubmit} style="display: flex; flex-direction: column; gap: 1rem;">
+  <!-- MAIN 2-COLUMN GRID -->
+  <div class="exchange-main-grid">
+    <!-- ============================================== -->
+    <!-- KOLOM KIRI (UTAMA): FORM TRANSAKSI LENGKAP     -->
+    <!-- ============================================== -->
+    <div class="card form-panel-card">
+      <div class="card-header-row">
+        <div>
+          <h2 class="section-title">Form Layanan Jasa Keuangan</h2>
+          <p class="text-xs text-muted">Input transaksi nasabah, pilih nominal cepat, dan cetak bukti transaksi.</p>
+        </div>
+        <span class="active-badge font-mono">
+          <Coins size={11} /> KASIR AGEN
+        </span>
+      </div>
+
+      <form onsubmit={handleSubmit} class="exchange-form">
+        <!-- 1. TIPE PERTUKARAN TABS -->
         <div class="form-group">
-          <label class="form-label">Tipe Pertukaran</label>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+          <label class="form-label">Tipe Layanan / Pertukaran</label>
+          <div class="exchange-type-selector">
+            <!-- Tab 1: Tunai ke Digital -->
             <button 
               type="button" 
-              class="btn {type === 'cash_to_digital' ? 'btn-primary' : 'btn-outline'} text-xs"
+              class="type-tab-btn" 
+              class:is-active={type === 'cash_to_digital'}
               onclick={() => { type = 'cash_to_digital'; calculateFee(); }}
             >
-              Tunai ➔ Digital
+              <div class="tab-icon-frame">
+                <Coins size={18} />
+              </div>
+              <div class="tab-text-group">
+                <strong class="tab-main-text" style="display: inline-flex; align-items: center; gap: 0.35rem;">
+                  Setor Tunai <ArrowRight size={13} /> Digital
+                </strong>
+                <span class="tab-sub-text">Orang Ngisi Saldo</span>
+              </div>
+              {#if type === 'cash_to_digital'}
+                <div class="tab-selected-pill"><Check size={12} strokeWidth={3} /></div>
+              {/if}
             </button>
+
+            <!-- Tab 2: Digital ke Tunai -->
             <button 
               type="button" 
-              class="btn {type === 'digital_to_cash' ? 'btn-primary' : 'btn-outline'} text-xs"
+              class="type-tab-btn" 
+              class:is-active={type === 'digital_to_cash'}
               onclick={() => { type = 'digital_to_cash'; calculateFee(); }}
             >
-              Digital ➔ Tunai
+              <div class="tab-icon-frame">
+                <CreditCard size={18} />
+              </div>
+              <div class="tab-text-group">
+                <strong class="tab-main-text" style="display: inline-flex; align-items: center; gap: 0.35rem;">
+                  Digital <ArrowRight size={13} /> Tarik Tunai
+                </strong>
+                <span class="tab-sub-text">Orang Narik Duit</span>
+              </div>
+              {#if type === 'digital_to_cash'}
+                <div class="tab-selected-pill"><Check size={12} strokeWidth={3} /></div>
+              {/if}
             </button>
           </div>
         </div>
 
+        <!-- 2. PILIH REKENING TRANSAKSI (TABLET FRIENDLY CARD) -->
         <div class="form-group">
-          <label class="form-label">Rekening Kas Tunai (Laci Toko)</label>
-          <select bind:value={cashAccountId} class="select">
-            {#each accounts as a}
-              <option value={a.id}>{a.account_name} (Saldo: {formatRp(a.balance)})</option>
+          <div class="label-with-hint">
+            <label class="form-label">Pilih Rekening Transaksi ({displayAccounts.length} Rekening)</label>
+            <span class="text-xs text-muted">Klik untuk memilih rekening yang digunakan</span>
+          </div>
+
+          {#if displayAccounts.length === 0}
+            <div class="empty-account-warning">
+              <AlertCircle size={16} />
+              <span>Belum ada rekening aktif. Silakan tambah rekening di menu <strong>Rekening & Kas</strong>.</span>
+            </div>
+          {:else}
+            <div class="account-card-grid">
+              {#each displayAccounts as a (a.id)}
+                {@const IconComp = getAccountIcon(a.account_name)}
+                <button 
+                  type="button" 
+                  class="tablet-account-card" 
+                  class:is-selected={selectedAccountId === a.id}
+                  onclick={() => selectedAccountId = a.id}
+                >
+                  <div class="card-logo-frame">
+                    {#if a.image_url}
+                      <img src={a.image_url} alt="" class="card-logo-img" />
+                    {:else}
+                      <IconComp size={18} style="color: var(--palette-coral);" />
+                    {/if}
+                  </div>
+
+                  <div class="card-text-body">
+                    <span class="card-acc-name" title={a.account_name}>{a.account_name}</span>
+                    <span class="card-acc-balance font-mono">{formatRp(a.balance)}</span>
+                  </div>
+
+                  {#if selectedAccountId === a.id}
+                    <div class="card-check-pill">
+                      <Check size={12} strokeWidth={3} />
+                    </div>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          <!-- Insufficient Balance Warning -->
+          {#if isBalanceInsufficient}
+            <div class="balance-warning-banner">
+              <AlertTriangle size={15} />
+              <span>
+                <strong>Perhatian:</strong> Saldo rekening <em>{currentSelectedAccount?.account_name}</em> saat ini ({formatRp(currentSelectedAccount?.balance)}) kurang dari nominal transfer ({formatRp(principalAmount)}).
+              </span>
+            </div>
+          {/if}
+        </div>
+
+        <!-- 3. NOMINAL PERTUKARAN DENGAN SUGGESTION CHIPS LENGKAP -->
+        <div class="form-group">
+          <div class="label-with-hint">
+            <label class="form-label">Nominal Uang Pertukaran</label>
+            <span class="text-xs text-primary font-mono font-bold">{formatRp(principalAmount || 0)}</span>
+          </div>
+
+          <div class="input-with-currency">
+            <span class="currency-prefix font-mono">Rp</span>
+            <input 
+              type="number" 
+              bind:value={principalAmount} 
+              oninput={calculateFee}
+              class="input input-lg font-mono amount-input" 
+              min="1000" 
+              step="1000" 
+              placeholder="0"
+              required 
+            />
+          </div>
+
+          <!-- Quick Increment Calculators (+10rb, +50rb, +100rb, +500rb, +1Jt, Reset) -->
+          <div class="calc-modifier-row">
+            <span class="calc-label"><Calculator size={12} /> Tambah Cepat:</span>
+            <button type="button" class="btn-calc-pill font-mono" onclick={() => addAmount(10000)}>+10 Rb</button>
+            <button type="button" class="btn-calc-pill font-mono" onclick={() => addAmount(50000)}>+50 Rb</button>
+            <button type="button" class="btn-calc-pill font-mono" onclick={() => addAmount(100000)}>+100 Rb</button>
+            <button type="button" class="btn-calc-pill font-mono" onclick={() => addAmount(500000)}>+500 Rb</button>
+            <button type="button" class="btn-calc-pill font-mono" onclick={() => addAmount(1000000)}>+1 Jt</button>
+            <button type="button" class="btn-calc-pill font-mono reset-btn" onclick={() => setAmount(0)}>
+              <RotateCcw size={10} /> Reset
+            </button>
+          </div>
+
+          <!-- Suggestion Nominal Chips (Super Lengkap 15 Chips) -->
+          <div class="section-sub-label">Saran Nominal Populer (1-Klik):</div>
+          <div class="quick-chips-grid">
+            {#each quickAmountSuggestions as s}
+              <button 
+                type="button" 
+                class="chip-btn font-mono" 
+                class:active={principalAmount === s.val}
+                onclick={() => setAmount(s.val)}
+              >
+                {s.label}
+              </button>
             {/each}
-          </select>
+          </div>
         </div>
 
+        <!-- 4. BIAYA ADMIN / FEE PENDAPATAN TOKO (FLEKSIBEL & SUGGEST FEE) -->
         <div class="form-group">
-          <label class="form-label">Rekening Digital (SeaBank / DANA / BCA)</label>
-          <select bind:value={digitalAccountId} class="select">
-            {#each accounts as a}
-              <option value={a.id}>{a.account_name} (Saldo: {formatRp(a.balance)})</option>
+          <div class="label-with-hint">
+            <label class="form-label">Biaya Admin Kasir (Pendapatan Jasa)</label>
+            <span class="text-xs text-success font-mono font-bold">+{formatRp(activeAdminFee)}</span>
+          </div>
+
+          <!-- Fee Preset Buttons -->
+          <div class="fee-preset-row">
+            {#each quickFeePresets as p}
+              <button 
+                type="button" 
+                class="fee-preset-btn font-mono" 
+                class:is-active={feeMode === p.mode && (p.mode === 'auto' || customFeeInput === p.val)}
+                onclick={() => setFeePreset(p)}
+              >
+                {p.label}
+              </button>
             {/each}
-          </select>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label">Nominal Pertukaran (Rp)</label>
-          <input 
-            type="number" 
-            bind:value={principalAmount} 
-            oninput={calculateFee}
-            class="input input-lg font-mono" 
-            min="1000" 
-            step="1000" 
-            required 
-          />
-        </div>
-
-        <!-- Live Fee Preview Box -->
-        <div style="background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: var(--radius-md); padding: 1rem; display: flex; flex-direction: column; gap: 0.5rem;">
-          <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
-            <span class="text-muted">Nominal Pokok:</span>
-            <span class="font-mono">{formatRp(principalAmount || 0)}</span>
           </div>
-          <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
-            <span class="text-muted">Biaya Admin (Laba Toko):</span>
-            <span class="font-mono text-success font-bold">+{formatRp(feeInfo.fee)}</span>
-          </div>
-          <div style="border-top: 1px dashed var(--border-subtle); padding-top: 0.5rem; display: flex; justify-content: space-between; font-weight: 700;">
-            <span>{type === 'cash_to_digital' ? 'Total Cash Diterima dari Nasabah:' : 'Total Saldo Ditransfer Nasabah:'}</span>
-            <span class="font-mono text-primary font-extrabold text-lg">{formatRp(feeInfo.total)}</span>
+
+          <!-- Custom Fee Input -->
+          <div class="custom-fee-input-row">
+            <span class="text-xs text-muted">Atau masukkan nominal fee kustom:</span>
+            <div class="input-with-currency" style="max-width: 200px;">
+              <span class="currency-prefix font-mono" style="font-size: 0.75rem;">Rp</span>
+              <input 
+                type="number" 
+                bind:value={customFeeInput} 
+                oninput={() => feeMode = 'custom'}
+                class="input input-sm font-mono text-right" 
+                min="0"
+                step="500"
+                placeholder="0"
+              />
+            </div>
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">Catatan (Opsional)</label>
-          <input bind:value={note} class="input text-sm" placeholder="Nama nasabah / nomor telepon..." />
+        <!-- 5. IDENTITAS PELANGGAN & CATATAN (OPSIONAL) -->
+        <div class="form-group customer-details-box">
+          <div class="customer-row-grid">
+            <div style="flex: 1;">
+              <label class="form-label" style="font-size: 0.75rem;">Nama Pelanggan (Opsional)</label>
+              <div class="input-icon-wrap">
+                <span class="input-icon">
+                  <User size={14} />
+                </span>
+                <input 
+                  type="text" 
+                  bind:value={customerName} 
+                  class="input input-sm input-with-icon" 
+                  placeholder="Contoh: Bpk. Dani" 
+                />
+              </div>
+            </div>
+
+            <div style="flex: 1;">
+              <label class="form-label" style="font-size: 0.75rem;">No. HP / Rekening Tujuan (WhatsApp)</label>
+              <div class="input-icon-wrap">
+                <span class="input-icon">
+                  <Phone size={14} />
+                </span>
+                <input 
+                  type="text" 
+                  bind:value={customerPhone} 
+                  class="input input-sm input-with-icon font-mono" 
+                  placeholder="0812xxxx / No Rekening..." 
+                />
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top: 0.5rem;">
+            <label class="form-label" style="font-size: 0.75rem;">Catatan Transaksi</label>
+            <input 
+              type="text" 
+              bind:value={note} 
+              class="input input-sm" 
+              placeholder="Contoh: Tarik tunai SeaBank / Setor uang modal..." 
+            />
+          </div>
         </div>
 
-        <button type="submit" class="btn btn-success btn-lg" disabled={isSubmitting}>
-          {isSubmitting ? 'Menyimpan...' : 'Simpan Transaksi Exchange'}
+        <!-- 6. LIVE SETTLEMENT SUMMARY BOX -->
+        <div class="live-summary-box">
+          <div class="summary-account-selected-row">
+            <span class="text-xs text-muted">Rekening Terpilih:</span>
+            <strong class="font-mono text-primary" style="font-size: 0.95rem;">
+              {currentSelectedAccount?.account_name || '-'}
+            </strong>
+          </div>
+
+          <div class="summary-divider"></div>
+
+          <div class="summary-row">
+            <span class="text-muted">Nominal Pokok Pertukaran:</span>
+            <span class="font-mono font-bold">{formatRp(principalAmount || 0)}</span>
+          </div>
+
+          <div class="summary-row">
+            <div style="display: flex; align-items: center; gap: 0.35rem;">
+              <span class="text-muted">Biaya Admin (Keuntungan Jasa):</span>
+              <span class="admin-fee-badge font-mono">+LABA</span>
+            </div>
+            <span class="font-mono text-success font-bold" style="font-size: 1.05rem;">
+              +{formatRp(activeAdminFee)}
+            </span>
+          </div>
+
+          <div class="summary-divider"></div>
+
+          <div class="summary-row summary-total-row">
+            <div class="total-label-wrap">
+              <span class="total-label-lead">
+                {type === 'cash_to_digital' ? 'Total Uang Tunai Masuk ke Laci Kasir:' : 'Total Saldo Ditransfer oleh Nasabah:'}
+              </span>
+              <span class="total-hint text-xs text-muted" style="display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;">
+                {#if type === 'cash_to_digital'}
+                  Terima tunai fisik {formatRp(totalTransaction)} <ArrowRight size={11} style="opacity: 0.7;" /> Kirim saldo pokok {formatRp(principalAmount || 0)}
+                {:else}
+                  Nasabah transfer {formatRp(totalTransaction)} <ArrowRight size={11} style="opacity: 0.7;" /> Kasir serahkan tunai pokok {formatRp(principalAmount || 0)}
+                {/if}
+              </span>
+            </div>
+            <span class="font-mono total-amount-val text-primary">{formatRp(totalTransaction)}</span>
+          </div>
+        </div>
+
+        <!-- 7. SUBMIT BUTTON -->
+        <button type="submit" class="btn btn-primary btn-lg submit-exchange-btn" disabled={isSubmitting}>
+          {#if isSubmitting}
+            <RefreshCw size={18} class="spinning" /> Memproses Transaksi...
+          {:else}
+            <ArrowLeftRight size={18} /> Simpan Transaksi & Cetak Bukti ({formatRp(totalTransaction)})
+          {/if}
         </button>
       </form>
     </div>
 
-    <!-- History Card -->
-    <div class="card">
-      <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1.25rem;">Riwayat Transaksi Exchange Terkini</h3>
-      <div class="table-container">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Ref No</th>
-              <th>Tipe</th>
-              <th class="text-right">Pokok</th>
-              <th class="text-right">Admin Fee</th>
-              <th class="text-right">Total</th>
-              <th>Waktu</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#if history.length === 0}
+    <!-- ============================================== -->
+    <!-- KOLOM KANAN: STATISTIK HARI INI & RIWAYAT       -->
+    <!-- ============================================== -->
+    <div class="card history-panel-card">
+      <div>
+        <!-- Ringkasan Jasa Agen Hari Ini -->
+        <div class="today-agent-stats-grid">
+          <div class="today-stat-box">
+            <span class="stat-box-title">Transaksi Hari Ini</span>
+            <strong class="font-mono text-lg">{todaySummary.count} Kali</strong>
+          </div>
+          <div class="today-stat-box">
+            <span class="stat-box-title">Volume Perputaran</span>
+            <strong class="font-mono text-lg text-primary">{formatRp(todaySummary.volume)}</strong>
+          </div>
+          <div class="today-stat-box highlight">
+            <span class="stat-box-title">Laba Fee Bersih</span>
+            <strong class="font-mono text-lg text-success">+{formatRp(todaySummary.profit)}</strong>
+          </div>
+        </div>
+
+        <!-- Header Riwayat dengan Badge 5 Hari Terakhir -->
+        <div class="history-header" style="margin-top: 1rem;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.2rem;">
+              <h2 class="section-title" style="font-size: 1.05rem;">Riwayat Transaksi</h2>
+              <span class="five-days-pill font-mono">
+                <Calendar size={11} /> 5 Hari Terakhir
+              </span>
+            </div>
+            <p class="text-xs text-muted">
+              Daftar transaksi sejak {fiveDaysFormatted} ({filteredHistory.length} data ditemukan)
+            </p>
+          </div>
+        </div>
+
+        <!-- Filter Controls: Tipe & Search -->
+        <div class="history-filter-bar">
+          <div class="filter-pills-wrap">
+            <button 
+              type="button" 
+              class="filter-pill-btn" 
+              class:is-active={filterType === 'all'}
+              onclick={() => filterType = 'all'}
+            >
+              Semua ({last5DaysHistory.length})
+            </button>
+            <button 
+              type="button" 
+              class="filter-pill-btn" 
+              class:is-active={filterType === 'cash_to_digital'}
+              onclick={() => filterType = 'cash_to_digital'}
+              style="display: inline-flex; align-items: center; gap: 0.3rem;"
+            >
+              Setor <ArrowRight size={11} />
+            </button>
+            <button 
+              type="button" 
+              class="filter-pill-btn" 
+              class:is-active={filterType === 'digital_to_cash'}
+              onclick={() => filterType = 'digital_to_cash'}
+              style="display: inline-flex; align-items: center; gap: 0.3rem;"
+            >
+              Tarik <ArrowRight size={11} />
+            </button>
+          </div>
+
+          <div class="history-search-box">
+            <span class="search-icon">
+              <Search size={14} />
+            </span>
+            <input 
+              type="text" 
+              bind:value={searchQuery}
+              placeholder="Cari Ref / Catatan / Akun..." 
+              class="history-search-input"
+            />
+          </div>
+        </div>
+
+        <!-- History Table Container -->
+        <div class="table-container history-table-frame">
+          <table class="table">
+            <thead>
               <tr>
-                <td colspan="6" class="text-center text-muted" style="padding: 2rem;">Belum ada riwayat transaksi exchange.</td>
+                <th>Ref & Waktu</th>
+                <th>Layanan & Akun</th>
+                <th class="text-right">Pokok</th>
+                <th class="text-right">Fee</th>
+                <th class="text-center">Aksi</th>
               </tr>
-            {:else}
-              {#each history as ex}
+            </thead>
+            <tbody>
+              {#if loadingData}
                 <tr>
-                  <td class="font-mono text-xs">{ex.reference_no}</td>
-                  <td>
-                    <span class="badge {ex.type === 'cash_to_digital' ? 'badge-primary' : 'badge-warning'}">
-                      {ex.type === 'cash_to_digital' ? 'Tunai ➔ Digital' : 'Digital ➔ Tunai'}
+                  <td colspan="5" class="text-center text-muted" style="padding: 2.5rem 1rem;">
+                    <RefreshCw size={20} class="spinning" style="margin: 0 auto 0.5rem;" />
+                    <p class="text-xs">Memuat data riwayat transaksi...</p>
+                  </td>
+                </tr>
+              {:else if filteredHistory.length === 0}
+                <tr>
+                  <td colspan="5" class="text-center text-muted" style="padding: 3rem 1rem;">
+                    <div class="empty-icon-wrap">
+                      <Receipt size={24} style="color: var(--text-muted);" />
+                    </div>
+                    <strong style="display: block; margin-top: 0.5rem; font-size: 0.88rem; color: var(--text-main);">
+                      Tidak Ada Transaksi Jasa Agen
+                    </strong>
+                    <span class="text-xs text-muted">
+                      {searchQuery ? 'Tidak ditemukan transaksi yang cocok dengan pencarian.' : 'Belum ada transaksi dalam 5 hari terakhir.'}
                     </span>
                   </td>
-                  <td class="text-right font-mono">{formatRp(ex.principal_amount)}</td>
-                  <td class="text-right font-mono text-success font-semibold">+{formatRp(ex.admin_fee)}</td>
-                  <td class="text-right font-mono font-bold">{formatRp(ex.total_received)}</td>
-                  <td class="text-xs text-muted">{new Date(ex.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}</td>
                 </tr>
-              {/each}
-            {/if}
-          </tbody>
-        </table>
+              {:else}
+                {#each paginatedHistory as ex (ex.id || ex.reference_no)}
+                  <tr class="history-row">
+                    <!-- Ref No & Timestamp -->
+                    <td>
+                      <strong class="font-mono history-ref">{ex.reference_no}</strong>
+                      <span class="history-time font-mono text-muted">
+                        {new Date(ex.created_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short' })}, {new Date(ex.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                      {#if ex.note}
+                        <span class="history-note" title={ex.note}>"{ex.note}"</span>
+                      {/if}
+                    </td>
+
+                    <!-- Tipe & Akun Terlibat -->
+                    <td>
+                      <span class="badge {ex.type === 'cash_to_digital' ? 'badge-primary' : 'badge-warning'}" style="font-size: 0.68rem; margin-bottom: 0.2rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+                        {#if ex.type === 'cash_to_digital'}
+                          Setor <ArrowRight size={10} /> Digital
+                        {:else}
+                          Tarik <ArrowRight size={10} /> Tunai
+                        {/if}
+                      </span>
+                      <div class="history-accounts-sub text-xs text-muted" style="display: flex; align-items: center; gap: 0.3rem;">
+                        <span title={ex.digital_account?.account_name || 'Rekening'}>
+                          {ex.digital_account?.account_name || 'Digital'}
+                        </span>
+                      </div>
+                    </td>
+
+                    <!-- Pokok -->
+                    <td class="text-right font-mono" style="font-size: 0.85rem;">
+                      {formatRp(ex.principal_amount)}
+                    </td>
+
+                    <!-- Admin Fee -->
+                    <td class="text-right font-mono text-success font-semibold" style="font-size: 0.82rem;">
+                      +{formatRp(ex.admin_fee)}
+                    </td>
+
+                    <!-- Action: Re-print Receipt -->
+                    <td class="text-center">
+                      <button 
+                        type="button" 
+                        class="btn btn-outline btn-sm action-receipt-btn" 
+                        title="Cetak Bukti / Bagikan Struk"
+                        onclick={() => openReceiptForHistory(ex)}
+                      >
+                        <Printer size={13} />
+                      </button>
+                    </td>
+                  </tr>
+                {/each}
+              {/if}
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      <!-- Pagination Footer Controls -->
+      {#if filteredHistory.length > 0}
+        <div class="history-pagination-footer">
+          <span class="text-xs text-muted font-mono">
+            Halaman {currentPage} dari {totalPages}
+          </span>
+
+          <div class="pagination-buttons">
+            <button 
+              type="button" 
+              class="page-nav-btn" 
+              disabled={currentPage === 1}
+              onclick={() => currentPage--}
+              aria-label="Halaman Sebelumnya"
+            >
+              <ChevronLeft size={15} />
+            </button>
+
+            {#each Array(totalPages) as _, idx}
+              {#if totalPages <= 5 || (idx + 1 >= currentPage - 1 && idx + 1 <= currentPage + 1) || idx + 1 === 1 || idx + 1 === totalPages}
+                <button 
+                  type="button" 
+                  class="page-num-btn font-mono" 
+                  class:is-active={currentPage === idx + 1}
+                  onclick={() => currentPage = idx + 1}
+                >
+                  {idx + 1}
+                </button>
+              {/if}
+            {/each}
+
+            <button 
+              type="button" 
+              class="page-nav-btn" 
+              disabled={currentPage === totalPages}
+              onclick={() => currentPage++}
+              aria-label="Halaman Berikutnya"
+            >
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        </div>
+      {/if}
     </div>
   </div>
 </div>
+
+<!-- ============================================== -->
+<!-- MODAL: STRUK TRANSAKSI & BUKTI RESMI KASIR     -->
+<!-- ============================================== -->
+{#if showReceiptModal && lastTransactionReceipt}
+  <div class="modal-backdrop" onclick={() => showReceiptModal = false}>
+    <div class="modal-dialog receipt-dialog" onclick={(e) => e.stopPropagation()}>
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+          <CheckCircle2 size={18} class="text-success" />
+          <h3 style="font-size: 1.15rem; font-weight: 800;">Struk Transaksi Berhasil</h3>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick={() => showReceiptModal = false} style="padding: 0.25rem 0.5rem; display: flex; align-items: center; justify-content: center;">
+          <X size={15} />
+        </button>
+      </div>
+
+      <div class="modal-body receipt-modal-body">
+        <!-- Thermal Receipt Container (Screen & Print Format) -->
+        <div class="thermal-receipt-printable">
+          <div class="receipt-header-center">
+            <h4 class="receipt-store-name">{branch.activeBranchName || 'POS-ANNISA'}</h4>
+            <p class="receipt-sub">PUSAT LAYANAN KEUANGAN AGEN</p>
+            <p class="receipt-divider">================================</p>
+          </div>
+
+          <div class="receipt-meta-grid">
+            <div class="meta-row"><span>No. Ref</span><strong class="font-mono">{lastTransactionReceipt.referenceNo}</strong></div>
+            <div class="meta-row"><span>Waktu</span><span class="font-mono">{new Date(lastTransactionReceipt.createdAt).toLocaleString('id-ID')}</span></div>
+            <div class="meta-row"><span>Layanan</span><span>{lastTransactionReceipt.type === 'cash_to_digital' ? 'Setor Tunai (Transfer Digital)' : 'Tarik Tunai Bank/Saldo'}</span></div>
+            <div class="meta-row"><span>Rekening</span><strong>{lastTransactionReceipt.accountName}</strong></div>
+            {#if lastTransactionReceipt.customerName}
+              <div class="meta-row"><span>Pelanggan</span><span>{lastTransactionReceipt.customerName}</span></div>
+            {/if}
+            {#if lastTransactionReceipt.customerPhone}
+              <div class="meta-row"><span>No. HP / WA</span><span class="font-mono">{lastTransactionReceipt.customerPhone}</span></div>
+            {/if}
+          </div>
+
+          <p class="receipt-divider">--------------------------------</p>
+
+          <div class="receipt-amount-section">
+            <div class="amt-row">
+              <span>Nominal Pokok</span>
+              <strong class="font-mono">{formatRp(lastTransactionReceipt.principal)}</strong>
+            </div>
+            <div class="amt-row">
+              <span>Biaya Jasa Admin</span>
+              <span class="font-mono">+{formatRp(lastTransactionReceipt.fee)}</span>
+            </div>
+            <p class="receipt-divider">--------------------------------</p>
+            <div class="amt-row total-highlight">
+              <strong>TOTAL TRANSAKSI</strong>
+              <strong class="font-mono" style="font-size: 1.1rem;">{formatRp(lastTransactionReceipt.total)}</strong>
+            </div>
+          </div>
+
+          <div class="receipt-footer-center">
+            <p class="receipt-divider">================================</p>
+            <p class="thank-you-msg">Terima Kasih atas Kunjungan Anda</p>
+            <p class="footer-hint">Simpan struk ini sebagai bukti pembayaran yang sah.</p>
+          </div>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="receipt-actions-bar">
+          <button type="button" class="btn btn-outline" onclick={printReceipt} style="flex: 1;">
+            <Printer size={16} /> Cetak Struk Thermal
+          </button>
+          <button type="button" class="btn btn-primary" onclick={() => shareReceiptWhatsApp(lastTransactionReceipt)} style="flex: 1;">
+            <Share2 size={16} /> Kirim via WhatsApp
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .exchange-page-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    padding-bottom: 2.5rem;
+  }
+
+  .exchange-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 1rem;
+  }
+
+  .page-title {
+    font-size: 1.75rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .page-subtitle {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    margin-top: 0.2rem;
+  }
+
+  .exchange-main-grid {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  @media (max-width: 1080px) {
+    .exchange-main-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .form-panel-card {
+    padding: 1.5rem;
+    border-radius: 20px;
+  }
+
+  .history-panel-card {
+    padding: 1.5rem;
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    min-height: 540px;
+    justify-content: space-between;
+  }
+
+  .card-header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 1.25rem;
+    padding-bottom: 0.85rem;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .section-title {
+    font-size: 1.2rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .active-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.65rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    padding: 0.2rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(218, 101, 86, 0.12);
+    color: var(--palette-coral);
+    border: 1px solid rgba(218, 101, 86, 0.25);
+  }
+
+  .exchange-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  /* --- 1. TABS --- */
+  .exchange-type-selector {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+  }
+
+  @media (max-width: 580px) {
+    .exchange-type-selector {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .type-tab-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.85rem 1rem;
+    border-radius: 14px;
+    background: var(--bg-input);
+    border: 2px solid transparent;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.2s ease;
+  }
+
+  .type-tab-btn:hover {
+    background: var(--bg-card-hover);
+    border-color: rgba(218, 101, 86, 0.3);
+  }
+
+  .type-tab-btn.is-active {
+    background: var(--bg-surface);
+    border-color: var(--palette-coral);
+    box-shadow: var(--shadow-raised);
+  }
+
+  .tab-icon-frame {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: rgba(218, 101, 86, 0.12);
+    color: var(--palette-coral);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .tab-text-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+  }
+
+  .tab-main-text {
+    font-size: 0.9rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .tab-sub-text {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+  }
+
+  .tab-selected-pill {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--palette-coral);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* --- 2. REKENING SELECTION --- */
+  .label-with-hint {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.4rem;
+  }
+
+  .account-card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 0.65rem;
+  }
+
+  .tablet-account-card {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.65rem 0.75rem;
+    border-radius: 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.2s ease;
+  }
+
+  .tablet-account-card:hover {
+    background: var(--bg-card-hover);
+    border-color: rgba(218, 101, 86, 0.4);
+    transform: translateY(-1px);
+  }
+
+  .tablet-account-card.is-selected {
+    background: var(--bg-surface);
+    border-color: var(--palette-coral);
+    box-shadow: var(--shadow-raised);
+  }
+
+  .card-logo-frame {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--bg-input);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .card-logo-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .card-text-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .card-acc-name {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .card-acc-balance {
+    font-size: 0.75rem;
+    color: var(--palette-coral);
+    font-weight: 800;
+  }
+
+  .card-check-pill {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--palette-coral);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .empty-account-warning {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 1rem;
+    border-radius: 10px;
+    background: rgba(239, 68, 68, 0.1);
+    color: #ef4444;
+    font-size: 0.8rem;
+    border: 1px dashed rgba(239, 68, 68, 0.3);
+  }
+
+  .balance-warning-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+    padding: 0.6rem 0.85rem;
+    border-radius: 10px;
+    background: rgba(234, 179, 8, 0.12);
+    color: #ca8a04;
+    border: 1px solid rgba(234, 179, 8, 0.3);
+    font-size: 0.75rem;
+  }
+
+  /* --- 3. AMOUNT & SUGGESTIONS --- */
+  .input-with-currency {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .currency-prefix {
+    position: absolute;
+    left: 1rem;
+    font-size: 1rem;
+    font-weight: 800;
+    color: var(--palette-coral);
+    pointer-events: none;
+  }
+
+  .amount-input {
+    padding-left: 2.75rem;
+    font-size: 1.35rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .calc-modifier-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.5rem;
+  }
+
+  .calc-label {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-right: 0.25rem;
+  }
+
+  .btn-calc-pill {
+    padding: 0.25rem 0.55rem;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-calc-pill:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--palette-coral);
+    color: var(--palette-coral);
+  }
+
+  .btn-calc-pill.reset-btn {
+    color: #ef4444;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+  }
+
+  .section-sub-label {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-top: 0.65rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .quick-chips-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+    gap: 0.4rem;
+  }
+
+  .chip-btn {
+    padding: 0.45rem 0.3rem;
+    border-radius: 8px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s ease;
+  }
+
+  .chip-btn:hover {
+    background: var(--bg-card-hover);
+    color: var(--text-main);
+    border-color: var(--palette-coral);
+  }
+
+  .chip-btn.active {
+    background: rgba(218, 101, 86, 0.15);
+    color: var(--palette-coral);
+    border-color: var(--palette-coral);
+    font-weight: 800;
+  }
+
+  /* --- 4. FEE SECTION --- */
+  .fee-preset-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.4rem;
+  }
+
+  .fee-preset-btn {
+    padding: 0.35rem 0.65rem;
+    border-radius: 8px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .fee-preset-btn:hover {
+    border-color: var(--palette-coral);
+    color: var(--text-main);
+  }
+
+  .fee-preset-btn.is-active {
+    background: rgba(16, 185, 129, 0.15);
+    color: #10b981;
+    border-color: #10b981;
+    font-weight: 800;
+  }
+
+  .custom-fee-input-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  /* --- 5. CUSTOMER DETAILS --- */
+  .customer-details-box {
+    padding: 0.85rem;
+    background: var(--bg-input);
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+  }
+
+  .customer-row-grid {
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  @media (max-width: 600px) {
+    .customer-row-grid {
+      flex-direction: column;
+    }
+  }
+
+  .input-icon-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+  }
+
+  .input-icon {
+    position: absolute;
+    left: 0.85rem;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    z-index: 2;
+    transition: color 0.15s ease;
+  }
+
+  .input-icon-wrap:focus-within .input-icon {
+    color: var(--palette-coral);
+  }
+
+  .input-with-icon {
+    width: 100%;
+    padding-left: 2.35rem !important;
+  }
+
+  /* --- 6. LIVE SUMMARY BOX --- */
+  .live-summary-box {
+    padding: 1.15rem;
+    border-radius: 14px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .summary-account-selected-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .summary-divider {
+    height: 1px;
+    background: var(--border-subtle);
+  }
+
+  .summary-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.88rem;
+  }
+
+  .admin-fee-badge {
+    font-size: 0.62rem;
+    font-weight: 800;
+    padding: 0.1rem 0.35rem;
+    border-radius: 4px;
+    background: rgba(34, 197, 94, 0.15);
+    color: #16a34a;
+  }
+
+  .summary-total-row {
+    padding-top: 0.25rem;
+  }
+
+  .total-label-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .total-label-lead {
+    font-weight: 800;
+    font-size: 0.92rem;
+    color: var(--text-main);
+  }
+
+  .total-amount-val {
+    font-size: 1.5rem;
+    font-weight: 900;
+  }
+
+  .submit-exchange-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-weight: 800;
+  }
+
+  /* --- TODAY AGENT STATS --- */
+  .today-agent-stats-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr 1fr;
+    gap: 0.5rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .today-stat-box {
+    padding: 0.75rem;
+    border-radius: 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .today-stat-box.highlight {
+    background: rgba(16, 185, 129, 0.08);
+    border-color: rgba(16, 185, 129, 0.25);
+  }
+
+  .stat-box-title {
+    font-size: 0.65rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  /* --- HISTORY TABLE --- */
+  .five-days-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.65rem;
+    padding: 0.15rem 0.45rem;
+    border-radius: 999px;
+    background: rgba(235, 137, 91, 0.12);
+    color: var(--palette-peach);
+  }
+
+  .history-filter-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0.85rem 0;
+  }
+
+  .filter-pills-wrap {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .filter-pill-btn {
+    padding: 0.3rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .filter-pill-btn.is-active {
+    background: var(--palette-coral);
+    color: #ffffff;
+    border-color: var(--palette-coral);
+  }
+
+  .history-search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    max-width: 320px;
+  }
+
+  @media (max-width: 600px) {
+    .history-search-box {
+      max-width: 100%;
+    }
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 0.85rem;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    z-index: 2;
+    transition: color 0.15s ease;
+  }
+
+  .history-search-box:focus-within .search-icon {
+    color: var(--palette-coral);
+  }
+
+  .history-search-input {
+    width: 100%;
+    padding: 0.52rem 0.85rem 0.52rem 2.35rem;
+    font-size: 0.82rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    box-shadow: var(--shadow-sunken);
+    outline: none;
+    transition: all 0.2s ease;
+  }
+
+  .history-search-input:focus {
+    border-color: var(--border-focus);
+    box-shadow: var(--shadow-sunken), 0 0 0 3px var(--primary-glow);
+  }
+
+  .history-table-frame {
+    max-height: 400px;
+    overflow-y: auto;
+  }
+
+  .history-ref {
+    font-size: 0.78rem;
+    display: block;
+  }
+
+  .history-time {
+    font-size: 0.7rem;
+    display: block;
+  }
+
+  .history-note {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    display: block;
+    font-style: italic;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 160px;
+  }
+
+  .action-receipt-btn {
+    padding: 0.25rem 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .history-pagination-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border-subtle);
+    margin-top: 0.75rem;
+  }
+
+  .pagination-buttons {
+    display: flex;
+    gap: 0.25rem;
+  }
+
+  .page-nav-btn, .page-num-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.75rem;
+    cursor: pointer;
+    color: var(--text-main);
+  }
+
+  .page-num-btn.is-active {
+    background: var(--palette-coral);
+    color: #ffffff;
+    border-color: var(--palette-coral);
+    font-weight: 800;
+  }
+
+  /* --- THERMAL RECEIPT MODAL --- */
+  .receipt-dialog {
+    max-width: 440px;
+  }
+
+  .receipt-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  .thermal-receipt-printable {
+    background: #ffffff;
+    color: #000000;
+    padding: 1.25rem;
+    border-radius: 10px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.15);
+    font-family: 'JetBrains Mono', monospace, courier;
+    font-size: 0.8rem;
+  }
+
+  .receipt-header-center, .receipt-footer-center {
+    text-align: center;
+  }
+
+  .receipt-store-name {
+    font-size: 1.1rem;
+    font-weight: 900;
+    letter-spacing: 0.05em;
+    margin: 0;
+  }
+
+  .receipt-sub {
+    font-size: 0.65rem;
+    color: #555;
+    margin: 0.15rem 0 0.35rem;
+  }
+
+  .receipt-divider {
+    font-size: 0.65rem;
+    color: #777;
+    margin: 0.25rem 0;
+    overflow: hidden;
+  }
+
+  .receipt-meta-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0.5rem 0;
+  }
+
+  .meta-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.72rem;
+  }
+
+  .receipt-amount-section {
+    margin: 0.5rem 0;
+  }
+
+  .amt-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    margin: 0.2rem 0;
+  }
+
+  .amt-row.total-highlight {
+    font-size: 0.9rem;
+    font-weight: 900;
+    padding-top: 0.2rem;
+  }
+
+  .thank-you-msg {
+    font-weight: 800;
+    font-size: 0.78rem;
+    margin: 0.35rem 0 0.15rem;
+  }
+
+  .footer-hint {
+    font-size: 0.65rem;
+    color: #555;
+    margin: 0;
+  }
+
+  .receipt-actions-bar {
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  /* PRINT MEDIA FOR THERMAL RECEIPT */
+  @media print {
+    body * {
+      visibility: hidden;
+    }
+    .thermal-receipt-printable, .thermal-receipt-printable * {
+      visibility: visible;
+    }
+    .thermal-receipt-printable {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 100%;
+      max-width: 58mm;
+      margin: 0;
+      padding: 2mm;
+      box-shadow: none;
+      border-radius: 0;
+    }
+  }
+</style>
