@@ -182,4 +182,135 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
     return { success: true, data: { referenceNo: refNo, fee: adminFee, total: totalReceived } };
   }, {
     body: ExchangeRequestSchema
+  })
+  .post("/:id/void", async ({ params, body, headers }: any) => {
+    if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase belum terkonfigurasi" } };
+
+    const id = Number(params.id);
+    const reason = (body?.reason || "").trim();
+    const voidedBy = body?.voidedBy || headers?.["x-user-name"] || "Kasir";
+
+    if (!reason || reason.length < 3) {
+      return { 
+        success: false, 
+        error: { code: "VALIDATION_ERROR", message: "Alasan pembatalan (VOID) wajib diisi minimal 3 karakter!" } 
+      };
+    }
+
+    const { data: ex, error } = await supabase
+      .from("exchange_transactions")
+      .select("*, digital_account:accounts!exchange_transactions_digital_account_id_fkey(*), cash_account:accounts!exchange_transactions_cash_account_id_fkey(*)")
+      .eq("id", id)
+      .single();
+
+    if (error || !ex) {
+      return { success: false, error: { code: "NOT_FOUND", message: "Transaksi tidak ditemukan" } };
+    }
+
+    const noteUpper = (ex.note || "").toUpperCase();
+    if (noteUpper.includes("[VOID") || noteUpper.includes("[BATAL")) {
+      return { 
+        success: false, 
+        error: { code: "ALREADY_VOIDED", message: "Transaksi ini sudah pernah dibatalkan (VOID) sebelumnya!" } 
+      };
+    }
+
+    const cashAcc = ex.cash_account;
+    const digitalAcc = ex.digital_account;
+
+    if (!cashAcc || !digitalAcc) {
+      return { 
+        success: false, 
+        error: { code: "ACCOUNT_NOT_FOUND", message: "Rekening terkait transaksi ini sudah tidak ada atau tidak valid." } 
+      };
+    }
+
+    const principal = Number(ex.principal_amount);
+    const totalReceived = Number(ex.total_received);
+
+    if (ex.type === "cash_to_digital") {
+      // Reversal untuk Setor Tunai -> Digital:
+      // Tarik kembali uang tunai laci (kurangi kas laci)
+      const newCashBal = Number(cashAcc.balance) - totalReceived;
+      // Kembalikan saldo digital kasir yang terpotong (tambah saldo digital)
+      const newDigitalBal = Number(digitalAcc.balance) + principal;
+
+      await supabase.from("accounts").update({ balance: newCashBal }).eq("id", ex.cash_account_id);
+      await supabase.from("account_mutations").insert({
+        account_id: ex.cash_account_id,
+        mutation_type: "out",
+        amount: totalReceived,
+        balance_after: newCashBal,
+        reference_type: "exchange_void",
+        reference_id: ex.id,
+        note: `[VOID] Pengembalian Tunai (${ex.reference_no}) - Alasan: ${reason}`,
+      });
+
+      await supabase.from("accounts").update({ balance: newDigitalBal }).eq("id", ex.digital_account_id);
+      await supabase.from("account_mutations").insert({
+        account_id: ex.digital_account_id,
+        mutation_type: "in",
+        amount: principal,
+        balance_after: newDigitalBal,
+        reference_type: "exchange_void",
+        reference_id: ex.id,
+        note: `[VOID] Pengembalian Saldo Digital (${ex.reference_no}) - Alasan: ${reason}`,
+      });
+    } else {
+      // Reversal untuk Digital -> Tarik Tunai:
+      // Tarik kembali saldo digital yang diterima kasir (kurangi saldo digital)
+      const newDigitalBal = Number(digitalAcc.balance) - totalReceived;
+      // Kembalikan uang tunai fisik ke laci (tambah kas laci)
+      const newCashBal = Number(cashAcc.balance) + principal;
+
+      await supabase.from("accounts").update({ balance: newDigitalBal }).eq("id", ex.digital_account_id);
+      await supabase.from("account_mutations").insert({
+        account_id: ex.digital_account_id,
+        mutation_type: "out",
+        amount: totalReceived,
+        balance_after: newDigitalBal,
+        reference_type: "exchange_void",
+        reference_id: ex.id,
+        note: `[VOID] Pengembalian Saldo Digital (${ex.reference_no}) - Alasan: ${reason}`,
+      });
+
+      await supabase.from("accounts").update({ balance: newCashBal }).eq("id", ex.cash_account_id);
+      await supabase.from("account_mutations").insert({
+        account_id: ex.cash_account_id,
+        mutation_type: "in",
+        amount: principal,
+        balance_after: newCashBal,
+        reference_type: "exchange_void",
+        reference_id: ex.id,
+        note: `[VOID] Pengembalian Uang Tunai ke Laci (${ex.reference_no}) - Alasan: ${reason}`,
+      });
+    }
+
+    // Hapus catatan laba fee dari tabel incomes agar pembukuan laba bersih kembali akurat
+    await supabase
+      .from("incomes")
+      .delete()
+      .eq("source_type", "exchange_admin")
+      .eq("source_id", ex.id);
+
+    // Update note pada transaksi exchange dengan tag [VOID]
+    const voidTag = `[VOID: "${reason}" oleh ${voidedBy}]`;
+    const finalNote = ex.note ? `${voidTag} ${ex.note}` : voidTag;
+
+    await supabase
+      .from("exchange_transactions")
+      .update({ note: finalNote })
+      .eq("id", ex.id);
+
+    return {
+      success: true,
+      message: `Transaksi ${ex.reference_no} berhasil dibatalkan (VOID). Saldo kas dan digital telah dikembalikan ke kondisi semula.`,
+      data: { id: ex.id, reference_no: ex.reference_no, note: finalNote }
+    };
+  }, {
+    body: t.Object({
+      reason: t.String(),
+      voidedBy: t.Optional(t.String()),
+      role: t.Optional(t.String())
+    })
   });
