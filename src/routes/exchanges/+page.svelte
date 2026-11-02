@@ -195,8 +195,16 @@
 
   // Today stats for cashier summary (Exclude Voided)
   let todaySummary = $derived.by(() => {
-    const todayStr = new Date().toISOString().split("T")[0];
-    const todayItems = history.filter(h => (h.created_at || "").startsWith(todayStr) && !isVoided(h));
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    const todayItems = history.filter((h) => {
+      if (!h.created_at) return false;
+      const d = new Date(h.created_at);
+      return !isNaN(d.getTime()) && d >= today && d < tomorrow && !isVoided(h);
+    });
     const count = todayItems.length;
     const volume = todayItems.reduce(
       (s, h) => s + Number(h.principal_amount || 0),
@@ -239,12 +247,6 @@
       currentPage * itemsPerPage,
     ),
   );
-
-  $effect(() => {
-    filterType;
-    searchQuery;
-    currentPage = 1;
-  });
 
   async function calculateFee() {
     if (!principalAmount || principalAmount <= 0) {
@@ -1080,7 +1082,7 @@
               type="button"
               class="filter-pill-btn"
               class:is-active={filterType === "all"}
-              onclick={() => (filterType = "all")}
+              onclick={() => { filterType = "all"; currentPage = 1; }}
             >
               Semua ({last5DaysHistory.length})
             </button>
@@ -1088,7 +1090,7 @@
               type="button"
               class="filter-pill-btn"
               class:is-active={filterType === "cash_to_digital"}
-              onclick={() => (filterType = "cash_to_digital")}
+              onclick={() => { filterType = "cash_to_digital"; currentPage = 1; }}
               style="display: inline-flex; align-items: center; gap: 0.3rem;"
             >
               Setor <ArrowRight size={11} />
@@ -1097,7 +1099,7 @@
               type="button"
               class="filter-pill-btn"
               class:is-active={filterType === "digital_to_cash"}
-              onclick={() => (filterType = "digital_to_cash")}
+              onclick={() => { filterType = "digital_to_cash"; currentPage = 1; }}
               style="display: inline-flex; align-items: center; gap: 0.3rem;"
             >
               Tarik <ArrowRight size={11} />
@@ -1111,6 +1113,7 @@
             <input
               type="text"
               bind:value={searchQuery}
+              oninput={() => (currentPage = 1)}
               placeholder="Cari Ref / Catatan / Akun..."
               class="history-search-input"
             />
@@ -1478,7 +1481,7 @@
 
   .exchange-main-grid {
     display: grid;
-    grid-template-columns: 1.35fr 1fr;
+    grid-template-columns: 2.33fr 1fr;
     gap: 1.5rem;
     align-items: start;
   }
