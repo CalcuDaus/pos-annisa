@@ -141,13 +141,13 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
         note: `Transfer Digital Exchange (${refNo})`,
       });
     } else {
-      // Nasabah transfer digital ke kasir (pokok + fee)
-      const newDigitalBal = Number(digitalAcc.balance) + totalReceived;
+      // Nasabah transfer digital ke kasir (hanya pokok, fee adalah profit langsung)
+      const newDigitalBal = Number(digitalAcc.balance) + principal;
       await supabase.from("accounts").update({ balance: newDigitalBal }).eq("id", digitalAccountId);
       await supabase.from("account_mutations").insert({
         account_id: digitalAccountId,
         mutation_type: "in",
-        amount: totalReceived,
+        amount: principal,
         balance_after: newDigitalBal,
         reference_type: "exchange",
         reference_id: exRecord.id,
@@ -258,8 +258,8 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
       });
     } else {
       // Reversal untuk Digital -> Tarik Tunai:
-      // Tarik kembali saldo digital yang diterima kasir (kurangi saldo digital)
-      const newDigitalBal = Number(digitalAcc.balance) - totalReceived;
+      // Tarik kembali saldo digital yang diterima kasir (hanya pokok, bukan total)
+      const newDigitalBal = Number(digitalAcc.balance) - principal;
       // Kembalikan uang tunai fisik ke laci (tambah kas laci)
       const newCashBal = Number(cashAcc.balance) + principal;
 
@@ -267,7 +267,7 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
       await supabase.from("account_mutations").insert({
         account_id: ex.digital_account_id,
         mutation_type: "out",
-        amount: totalReceived,
+        amount: principal,
         balance_after: newDigitalBal,
         reference_type: "exchange_void",
         reference_id: ex.id,

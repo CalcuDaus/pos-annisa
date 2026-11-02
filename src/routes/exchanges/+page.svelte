@@ -1481,7 +1481,7 @@
 
   .exchange-main-grid {
     display: grid;
-    grid-template-columns: 2.33fr 1fr;
+    grid-template-columns: 60% 40%;
     gap: 1.5rem;
     align-items: start;
   }
