@@ -274,26 +274,6 @@
           {/if}
         </button>
       </form>
-
-      <!-- Quick Preset Selector Chips -->
-      <div class="presets-section">
-        <div class="presets-divider">
-          <span>atau pilih akun demo untuk isi cepat</span>
-        </div>
-        <div class="preset-chips-grid">
-          {#each quickFillPresets as p}
-            <button
-              type="button"
-              class="preset-chip"
-              onclick={() => applyPreset(p)}
-              title="Isi {p.label}"
-            >
-              <p.icon size={13} style="color: {p.color};" />
-              <span>{p.label}</span>
-            </button>
-          {/each}
-        </div>
-      </div>
     </div>
   </main>
 
