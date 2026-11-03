@@ -195,7 +195,6 @@
               type="text"
               bind:value={loginInput}
               class="input input-with-icon"
-              style="padding-left: 3.1rem !important; padding-right: 1.25rem !important;"
               placeholder="Contoh: owner@annisa.com / admin / kasir"
               autocomplete="username"
               required
@@ -215,7 +214,7 @@
               type={showPassword ? "text" : "password"}
               bind:value={passwordInput}
               class="input input-with-icon font-mono"
-              style="padding-left: 3.1rem !important; padding-right: 2.85rem !important;"
+              style="padding-right: 3rem !important;"
               placeholder="••••••••"
               autocomplete="current-password"
               required
@@ -519,7 +518,7 @@
 
   .input-icon {
     position: absolute;
-    left: 1.1rem;
+    left: 1rem;
     top: 50%;
     transform: translateY(-50%);
     color: var(--text-muted);
@@ -532,7 +531,7 @@
 
   .input-with-icon {
     width: 100%;
-    padding: 0.8rem 2.85rem 0.8rem 3.1rem !important;
+    padding: 0.85rem 1rem 0.85rem 2.75rem !important;
     font-size: 0.95rem;
     border-radius: var(--radius-md);
     background: var(--input-bg);
@@ -549,7 +548,9 @@
 
   .password-toggle-btn {
     position: absolute;
-    right: 0.85rem;
+    right: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
     background: none;
     border: none;
     color: var(--text-muted);
@@ -559,6 +560,7 @@
     align-items: center;
     border-radius: 4px;
     transition: color 0.2s ease;
+    z-index: 5;
   }
 
   .password-toggle-btn:hover {
