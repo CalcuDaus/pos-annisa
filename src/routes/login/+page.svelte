@@ -531,7 +531,7 @@
 
   .input-with-icon {
     width: 100%;
-    padding: 0.85rem 1rem 0.85rem 2.75rem !important;
+    padding: 0.85rem 1rem 0.85rem 3.25rem !important;
     font-size: 0.95rem;
     border-radius: var(--radius-md);
     background: var(--input-bg);
