@@ -1,9 +1,9 @@
 import { Elysia, t } from "elysia";
 import { supabase, isSupabaseConfigured } from "../../config/supabase";
-import { 
-  AccountTransferSchema, 
-  AccountCreateSchema, 
-  AccountUpdateSchema 
+import {
+  AccountTransferSchema,
+  AccountCreateSchema,
+  AccountUpdateSchema
 } from "../../types/schema";
 import { getAccountBranches, getBranches, saveAccountBranches } from "../branches";
 
@@ -175,9 +175,9 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
     // Fitur Force Delete khusus untuk role Owner: hapus rekening dan seluruh mutasinya
     if (isForce) {
       if (role && role !== "owner") {
-        return { 
-          success: false, 
-          error: { code: "FORBIDDEN", message: "Akses ditolak: Hanya akun dengan peran Owner yang berhak menghapus paksa rekening beserta mutasinya!" } 
+        return {
+          success: false,
+          error: { code: "FORBIDDEN", message: "Akses ditolak: Hanya akun dengan peran Owner yang berhak menghapus paksa rekening beserta mutasinya!" }
         };
       }
 
@@ -210,9 +210,9 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
         return { success: false, error: { code: delError.code, message: delError.message } };
       }
 
-      return { 
-        success: true, 
-        message: "Rekening dan SELURUH riwayat mutasinya berhasil dihapus paksa secara permanen!" 
+      return {
+        success: true,
+        message: "Rekening dan SELURUH riwayat mutasinya berhasil dihapus paksa secara permanen!"
       };
     }
 
@@ -230,10 +230,10 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
         .select()
         .single();
       if (error) return { success: false, error: { code: error.code, message: error.message } };
-      return { 
-        success: true, 
+      return {
+        success: true,
         isDeactivated: true,
-        message: "Rekening dinonaktifkan (karena memiliki riwayat mutasi). Khusus Owner dapat menggunakan Hapus Paksa untuk menghapus permanen beserta mutasinya." 
+        message: "Rekening dinonaktifkan (karena memiliki riwayat mutasi). Khusus Owner dapat menggunakan Hapus Paksa untuk menghapus permanen beserta mutasinya."
       };
     } else {
       const branchMap = getAccountBranches();

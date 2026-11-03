@@ -13,9 +13,9 @@
   let { children } = $props();
   let isLoginPage = $derived(page.url.pathname === "/login");
 
-  onMount(() => {
+  onMount(async () => {
     theme.init();
-    auth.init();
+    await auth.init();
     branch.init();
 
     if (!auth.isAuthenticated && !isLoginPage) {
@@ -40,7 +40,18 @@
 
 {#if isLoginPage}
   {@render children()}
-{:else}
+{:else if !auth.isInitialized}
+  <div class="session-splash-container">
+    <div class="session-splash-card">
+      <div class="session-spinner"></div>
+      <div class="session-splash-text">
+        <span class="session-badge">POS-ANNISA SECURITY</span>
+        <h3>Memeriksa Sesi...</h3>
+        <p>Memvalidasi izin akses kasir & toko</p>
+      </div>
+    </div>
+  </div>
+{:else if auth.isAuthenticated}
   <div class="app-container">
     <Sidebar />
 
@@ -63,3 +74,61 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .session-splash-container {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    background: var(--bg-main, #fdfbf7);
+    padding: 1.5rem;
+  }
+  .session-splash-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 1.25rem;
+    padding: 2.5rem 2rem;
+    background: var(--bg-surface, #ffffff);
+    border: 1px solid var(--border-color, #f1eae4);
+    border-radius: 1.25rem;
+    box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05);
+    max-width: 380px;
+    width: 100%;
+  }
+  .session-spinner {
+    width: 2.75rem;
+    height: 2.75rem;
+    border: 3.5px solid var(--border-color, #e5e7eb);
+    border-top-color: var(--primary, #e05d44);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  .session-badge {
+    display: inline-block;
+    font-size: 0.65rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--primary, #e05d44);
+    background: rgba(224, 93, 68, 0.1);
+    padding: 0.2rem 0.5rem;
+    border-radius: 9999px;
+    margin-bottom: 0.5rem;
+  }
+  .session-splash-text h3 {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--text-main, #1f2937);
+  }
+  .session-splash-text p {
+    margin: 0.25rem 0 0;
+    font-size: 0.85rem;
+    color: var(--text-muted, #6b7280);
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+</style>

@@ -1,7 +1,7 @@
 import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
 import { api, API_URL } from "$lib/api";
-import { alertSuccess, alertError } from "$lib/swal";
+import { alertSuccess, alertError, alertWarning } from "$lib/swal";
 
 export interface User {
   id: string;
@@ -14,33 +14,181 @@ export interface User {
   avatar_url?: string;
 }
 
+export interface SessionInfo {
+  user: User;
+  token: string;
+  expiresAt: number;
+  rememberMe: boolean;
+}
+
+// 30 menit batas waktu diam tanpa interaksi untuk keamanan kasir
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
 class AuthStore {
   user = $state<User | null>(null);
   token = $state<string | null>(null);
+  expiresAt = $state<number | null>(null);
   isInitialized = $state(false);
+  isVerifying = $state(false);
 
   isOwner = $derived(this.user?.role === "owner");
   isAdmin = $derived(this.user?.role === "admin");
   isKasir = $derived(this.user?.role === "kasir");
-  isAuthenticated = $derived(Boolean(this.user));
+  isAuthenticated = $derived(Boolean(this.user && this.token));
 
-  init() {
-    if (!browser || this.isInitialized) return;
+  private idleTimer: any = null;
+  private idleListenersAttached = false;
+
+  /**
+   * Bersihkan semua storage sesi dan token warisan lama
+   */
+  clearSession() {
+    if (!browser) return;
     try {
-      const storedUser = localStorage.getItem("pos_auth_user");
-      const storedToken = localStorage.getItem("pos_auth_token");
-      if (storedUser && storedToken) {
-        this.user = JSON.parse(storedUser);
-        this.token = storedToken;
-      } else {
-        this.user = null;
-        this.token = null;
+      // Hapus data sesi baru
+      sessionStorage.removeItem("pos_session_token");
+      sessionStorage.removeItem("pos_session_user");
+      sessionStorage.removeItem("pos_session_expires");
+      sessionStorage.removeItem("pos_session_remember");
+
+      localStorage.removeItem("pos_session_token");
+      localStorage.removeItem("pos_session_user");
+      localStorage.removeItem("pos_session_expires");
+      localStorage.removeItem("pos_session_remember");
+
+      // Hapus token dan user lama yang dulu tersimpan permanen tanpa kadaluarsa
+      localStorage.removeItem("pos_auth_user");
+      localStorage.removeItem("pos_auth_token");
+    } catch (e) {
+      console.error("Gagal menghapus storage sesi:", e);
+    }
+  }
+
+  /**
+   * Simpan sesi baru:
+   * - rememberMe = true: Simpan di localStorage dengan waktu kadaluarsa (30 hari)
+   * - rememberMe = false: Simpan di sessionStorage (otomatis terhapus saat browser ditutup)
+   */
+  saveSession(user: User, token: string, expiresAt: number, rememberMe: boolean) {
+    if (!browser) return;
+    this.clearSession();
+
+    const targetStorage = rememberMe ? localStorage : sessionStorage;
+    try {
+      targetStorage.setItem("pos_session_token", token);
+      targetStorage.setItem("pos_session_user", JSON.stringify(user));
+      targetStorage.setItem("pos_session_expires", String(expiresAt));
+      targetStorage.setItem("pos_session_remember", rememberMe ? "true" : "false");
+    } catch (e) {
+      console.error("Gagal menyimpan data sesi:", e);
+    }
+  }
+
+  /**
+   * Ambil data sesi yang tersimpan di browser
+   */
+  readSession(): SessionInfo | null {
+    if (!browser) return null;
+    try {
+      // Prioritaskan sessionStorage (sesi aktif saat ini)
+      let token = sessionStorage.getItem("pos_session_token");
+      let rawUser = sessionStorage.getItem("pos_session_user");
+      let rawExpires = sessionStorage.getItem("pos_session_expires");
+      let rememberMe = false;
+
+      // Jika tidak ada di sessionStorage, cek localStorage jika pengguna memilih "Ingat Saya"
+      if (!token) {
+        token = localStorage.getItem("pos_session_token");
+        rawUser = localStorage.getItem("pos_session_user");
+        rawExpires = localStorage.getItem("pos_session_expires");
+        rememberMe = localStorage.getItem("pos_session_remember") === "true";
+      }
+
+      // Bersihkan sisa token versi lawas (tanpa sistem session) agar tidak bocor
+      localStorage.removeItem("pos_auth_user");
+      localStorage.removeItem("pos_auth_token");
+
+      if (token && rawUser) {
+        const user = JSON.parse(rawUser);
+        const expiresAt = Number(rawExpires) || 0;
+        return { user, token, expiresAt, rememberMe };
       }
     } catch (e) {
-      console.error("Gagal membaca auth storage:", e);
+      console.error("Gagal membaca sesi lokal:", e);
+    }
+    return null;
+  }
+
+  /**
+   * Inisialisasi autentikasi saat aplikasi dimuat & verifikasi ke backend
+   */
+  async init() {
+    if (!browser || this.isInitialized) return;
+
+    try {
+      const session = this.readSession();
+      if (!session) {
+        this.user = null;
+        this.token = null;
+        this.expiresAt = null;
+        this.isInitialized = true;
+        return;
+      }
+
+      const now = Date.now();
+      // 1. Cek apakah sesi lokal sudah melewati batas waktu kadaluarsa
+      if (session.expiresAt && now > session.expiresAt) {
+        console.warn("Sesi lokal telah kedaluwarsa.");
+        this.clearSession();
+        this.user = null;
+        this.token = null;
+        this.expiresAt = null;
+        this.isInitialized = true;
+        return;
+      }
+
+      // 2. Set state awal dari sesi lokal
+      this.user = session.user;
+      this.token = session.token;
+      this.expiresAt = session.expiresAt;
+      this.isVerifying = true;
+
+      // 3. Verifikasi token ke backend server
+      try {
+        const res = await api.api.v1.auth.me.get({
+          headers: {
+            authorization: `Bearer ${session.token}`
+          }
+        });
+
+        if (res.data?.success && res.data.data) {
+          // Update data terbaru dari server
+          this.user = res.data.data;
+          if (res.data.session?.expiresAt) {
+            this.expiresAt = res.data.session.expiresAt;
+          }
+          // Perbarui data di storage
+          this.saveSession(this.user, this.token, this.expiresAt || session.expiresAt, session.rememberMe);
+          this.startIdleTimer();
+        } else {
+          // Token ditolak server (misal sesi dihapus / user dihapus / backend restart tanpa persistensi)
+          console.warn("Backend menolak sesi:", res.error);
+          this.clearSession();
+          this.user = null;
+          this.token = null;
+          this.expiresAt = null;
+        }
+      } catch (err) {
+        // Jika server backend offline / network error sementara, jangan langsung logout jika waktu sesi lokal masih panjang
+        console.warn("Gagal verifikasi sesi ke backend (kemungkinan koneksi jaringan):", err);
+      }
+    } catch (e) {
+      console.error("Error inisialisasi sesi:", e);
+      this.clearSession();
       this.user = null;
       this.token = null;
     } finally {
+      this.isVerifying = false;
       this.isInitialized = true;
     }
   }
@@ -60,19 +208,27 @@ class AuthStore {
     localStorage.removeItem("pos_remember_login");
   }
 
-  async login(loginInput: string, passwordInput: string, rememberMe = true) {
+  /**
+   * Login utama dengan Username/Email dan Password
+   */
+  async login(loginInput: string, passwordInput: string, rememberMe = false) {
     try {
       const res = await api.api.v1.auth.login.post({
         login: loginInput,
         password: passwordInput,
+        rememberMe,
       });
 
       if (res.data?.success && res.data.data) {
-        this.user = res.data.data.user;
-        this.token = res.data.data.token;
+        const { user, token, session } = res.data.data;
+        this.user = user;
+        this.token = token;
+        this.expiresAt = session?.expiresAt || Date.now() + 12 * 60 * 60 * 1000;
+
+        // Simpan sesi dengan strategi RememberMe
+        this.saveSession(this.user, this.token, this.expiresAt, rememberMe);
+
         if (browser) {
-          localStorage.setItem("pos_auth_user", JSON.stringify(this.user));
-          localStorage.setItem("pos_auth_token", this.token || "");
           if (rememberMe) {
             localStorage.setItem(
               "pos_remember_login",
@@ -89,11 +245,12 @@ class AuthStore {
             localStorage.removeItem("pos_remember_login");
           }
         }
+
+        this.startIdleTimer();
         alertSuccess("Login Berhasil", `Selamat datang kembali, ${this.user?.name}!`);
         goto("/");
         return true;
       } else {
-        // Cek jika error berasal dari masalah jaringan / koneksi ke backend
         if (res.error) {
           const errVal = (res.error as any)?.value;
           const serverMsg = errVal?.error?.message || errVal?.message || (res.error as any)?.message;
@@ -130,6 +287,9 @@ class AuthStore {
     }
   }
 
+  /**
+   * Quick Login untuk demo / uji coba peran cepat (hanya berlaku pada sesi browser saat ini)
+   */
   async quickLogin(role: "owner" | "admin" | "kasir", branchId?: string) {
     try {
       const res = await api.api.v1.auth["quick-login"].post({
@@ -138,12 +298,15 @@ class AuthStore {
       });
 
       if (res.data?.success && res.data.data) {
-        this.user = res.data.data.user;
-        this.token = res.data.data.token;
-        if (browser) {
-          localStorage.setItem("pos_auth_user", JSON.stringify(this.user));
-          localStorage.setItem("pos_auth_token", this.token || "");
-        }
+        const { user, token, session } = res.data.data;
+        this.user = user;
+        this.token = token;
+        this.expiresAt = session?.expiresAt || Date.now() + 12 * 60 * 60 * 1000;
+
+        // Quick login selalu menggunakan sessionStorage (tidak disimpan permanen di localStorage)
+        this.saveSession(this.user, this.token, this.expiresAt, false);
+        this.startIdleTimer();
+
         alertSuccess("Login Berhasil", `Beralih sebagai ${this.user?.name} (${role.toUpperCase()})`);
         goto("/");
         return true;
@@ -164,24 +327,87 @@ class AuthStore {
     }
   }
 
-  logout() {
+  /**
+   * Mengakhiri sesi (Logout)
+   */
+  async logout(quiet = false, message = "Anda telah keluar dari aplikasi.") {
+    const currentToken = this.token;
+    this.stopIdleTimer();
+    this.clearSession();
     this.user = null;
     this.token = null;
-    if (browser) {
-      localStorage.removeItem("pos_auth_user");
-      localStorage.removeItem("pos_auth_token");
+    this.expiresAt = null;
+
+    if (currentToken) {
+      try {
+        await api.api.v1.auth.logout.post({
+          headers: {
+            authorization: `Bearer ${currentToken}`
+          }
+        });
+      } catch (e) {
+        // Abaikan error jaringan saat logout
+      }
     }
-    alertSuccess("Logout", "Anda telah keluar dari aplikasi.");
+
+    if (!quiet) {
+      alertSuccess("Logout Berhasil", message);
+    }
     goto("/login");
   }
 
   updateProfile(partial: Partial<User>) {
     if (this.user) {
       this.user = { ...this.user, ...partial };
-      if (browser) {
-        localStorage.setItem("pos_auth_user", JSON.stringify(this.user));
+      if (this.token && this.expiresAt) {
+        const isRemember = localStorage.getItem("pos_session_remember") === "true";
+        this.saveSession(this.user, this.token, this.expiresAt, isRemember);
       }
     }
+  }
+
+  // ==========================================
+  // FITUR KEAMANAN: TIMEOUT INAKTIVITAS KASIR
+  // ==========================================
+
+  private startIdleTimer() {
+    if (!browser) return;
+    this.stopIdleTimer();
+
+    const reset = () => {
+      if (this.idleTimer) clearTimeout(this.idleTimer);
+      if (this.isAuthenticated) {
+        this.idleTimer = setTimeout(() => {
+          this.handleIdleTimeout();
+        }, IDLE_TIMEOUT_MS);
+      }
+    };
+
+    if (!this.idleListenersAttached) {
+      const events = ["mousedown", "keydown", "touchstart", "scroll"];
+      events.forEach((evt) => {
+        window.addEventListener(evt, reset, { passive: true });
+      });
+      this.idleListenersAttached = true;
+    }
+
+    reset();
+  }
+
+  private stopIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private handleIdleTimeout() {
+    if (!this.isAuthenticated) return;
+    console.warn("Sesi otomatis ditutup karena tidak ada aktivitas.");
+    this.logout(
+      false, 
+      "Sesi Anda telah ditutup otomatis demi keamanan toko karena tidak ada aktivitas selama 30 menit."
+    );
   }
 }
 

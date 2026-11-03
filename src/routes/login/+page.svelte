@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { 
-    Lock, 
-    Mail, 
-    Sparkles, 
-    Eye, 
-    EyeOff, 
-    ArrowRight, 
-    CheckCircle2, 
+  import { goto } from "$app/navigation";
+  import {
+    Lock,
+    Mail,
+    Sparkles,
+    Eye,
+    EyeOff,
+    ArrowRight,
+    CheckCircle2,
     Building2,
     Shield,
     Crown,
@@ -15,7 +16,7 @@
     Store,
     UserCheck,
     X,
-    RotateCcw
+    RotateCcw,
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { theme } from "$lib/stores/theme.svelte";
@@ -23,20 +24,51 @@
 
   let loginInput = $state("");
   let passwordInput = $state("");
-  let rememberMe = $state(true);
+  let rememberMe = $state(false);
   let showPassword = $state(false);
   let isSubmitting = $state(false);
   let remembered = $state<any>(null);
 
+  // Jika sudah terautentikasi dan sesi valid, arahkan ke dashboard
+  $effect(() => {
+    if (auth.isInitialized && auth.isAuthenticated) {
+      goto("/");
+    }
+  });
+
   // Preset chips for quick fill into the form
   const quickFillPresets = [
-    { label: "Owner", login: "owner@annisa.com", pass: "password123", icon: Crown, color: "var(--palette-coral)" },
-    { label: "Admin Toko 1", login: "admin@annisa.com", pass: "password123", icon: Shield, color: "var(--palette-peach)" },
-    { label: "Kasir Toko 1", login: "kasir@annisa.com", pass: "password123", icon: ShoppingCart, color: "#10b981" },
-    { label: "Kasir Toko 2", login: "kasir2@annisa.com", pass: "password123", icon: Store, color: "#3b82f6" },
+    {
+      label: "Owner",
+      login: "owner",
+      pass: "password",
+      icon: Crown,
+      color: "var(--palette-coral)",
+    },
+    {
+      label: "Admin Toko 1",
+      login: "Praja",
+      pass: "12345",
+      icon: Shield,
+      color: "var(--palette-peach)",
+    },
+    {
+      label: "Kasir Toko 1",
+      login: "prajakasir@gmail.com",
+      pass: "password",
+      icon: ShoppingCart,
+      color: "#10b981",
+    },
+    {
+      label: "Kasir Toko 2",
+      login: "daus",
+      pass: "password",
+      icon: Store,
+      color: "#3b82f6",
+    },
   ];
 
-  function applyPreset(preset: typeof quickFillPresets[0]) {
+  function applyPreset(preset: (typeof quickFillPresets)[0]) {
     loginInput = preset.login;
     passwordInput = preset.pass;
   }
@@ -69,12 +101,12 @@
       remembered = saved;
       loginInput = saved.login || "";
       passwordInput = saved.password || "";
-      rememberMe = saved.rememberMe ?? true;
+      rememberMe = saved.rememberMe ?? false;
     } else {
-      // Default to owner for first time convenience
-      loginInput = "owner@annisa.com";
-      passwordInput = "password123";
-      rememberMe = true;
+      // Default form preset untuk uji coba cepat
+      loginInput = "owner";
+      passwordInput = "password";
+      rememberMe = false;
     }
   });
 </script>
@@ -120,19 +152,23 @@
             <div class="remembered-top">
               <strong>{remembered.name || remembered.login}</strong>
               {#if remembered.role}
-                <span class="role-pill-mini">{remembered.role.toUpperCase()}</span>
+                <span class="role-pill-mini"
+                  >{remembered.role.toUpperCase()}</span
+                >
               {/if}
             </div>
             <p class="remembered-text">
               {#if remembered.password}
-                Kredensial tersimpan. Tinggal klik <strong>Masuk Sekarang</strong>.
+                Kredensial tersimpan. Tinggal klik <strong
+                  >Masuk Sekarang</strong
+                >.
               {:else}
                 Akun tersimpan. Silakan masukkan password Anda.
               {/if}
             </p>
           </div>
-          <button 
-            type="button" 
+          <button
+            type="button"
             class="clear-remembered-btn"
             onclick={clearRemembered}
             title="Gunakan akun lain"
@@ -154,43 +190,43 @@
             <span class="input-icon">
               <Mail size={18} />
             </span>
-            <input 
+            <input
               id="login-username"
-              type="text" 
-              bind:value={loginInput} 
-              class="input input-with-icon" 
+              type="text"
+              bind:value={loginInput}
+              class="input input-with-icon"
               style="padding-left: 3.1rem !important; padding-right: 1.25rem !important;"
               placeholder="Contoh: owner@annisa.com / admin / kasir"
               autocomplete="username"
-              required 
+              required
             />
           </div>
         </div>
 
         <!-- Password Input -->
         <div class="form-group">
-          <label for="login-password" class="form-label">
-            Password
-          </label>
+          <label for="login-password" class="form-label"> Password </label>
           <div class="input-icon-wrap">
             <span class="input-icon">
               <Lock size={18} />
             </span>
-            <input 
+            <input
               id="login-password"
-              type={showPassword ? "text" : "password"} 
-              bind:value={passwordInput} 
-              class="input input-with-icon font-mono" 
+              type={showPassword ? "text" : "password"}
+              bind:value={passwordInput}
+              class="input input-with-icon font-mono"
               style="padding-left: 3.1rem !important; padding-right: 2.85rem !important;"
               placeholder="••••••••"
               autocomplete="current-password"
-              required 
+              required
             />
-            <button 
-              type="button" 
+            <button
+              type="button"
               class="password-toggle-btn"
-              onclick={() => showPassword = !showPassword}
-              aria-label={showPassword ? "Sembunyikan sandi" : "Tampilkan sandi"}
+              onclick={() => (showPassword = !showPassword)}
+              aria-label={showPassword
+                ? "Sembunyikan sandi"
+                : "Tampilkan sandi"}
             >
               {#if showPassword}
                 <EyeOff size={16} />
@@ -204,23 +240,27 @@
         <!-- Remind Me Checkbox -->
         <div class="remind-me-row">
           <label class="remind-label">
-            <input 
-              type="checkbox" 
-              bind:checked={rememberMe} 
+            <input
+              type="checkbox"
+              bind:checked={rememberMe}
               class="checkbox-input"
             />
             <span class="checkbox-custom"></span>
             <div class="remind-text-wrap">
               <span class="remind-title">Ingat saya di perangkat ini</span>
-              <span class="remind-desc">Login berikutnya tinggal klik atau masukkan password</span>
+              <span class="remind-desc">
+                {rememberMe 
+                  ? "Sesi disimpan hingga 30 hari (Disarankan untuk perangkat pribadi)" 
+                  : "Sesi hanya aktif saat jendela browser dibuka (Aman untuk kasir bergantian)"}
+              </span>
             </div>
           </label>
         </div>
 
         <!-- Submit Button -->
-        <button 
-          type="submit" 
-          class="btn btn-primary submit-btn" 
+        <button
+          type="submit"
+          class="btn btn-primary submit-btn"
           disabled={isSubmitting || !loginInput || !passwordInput}
         >
           {#if isSubmitting}
@@ -243,9 +283,9 @@
         </div>
         <div class="preset-chips-grid">
           {#each quickFillPresets as p}
-            <button 
-              type="button" 
-              class="preset-chip" 
+            <button
+              type="button"
+              class="preset-chip"
               onclick={() => applyPreset(p)}
               title="Isi {p.label}"
             >
@@ -345,7 +385,11 @@
     width: 54px;
     height: 54px;
     border-radius: 16px;
-    background: linear-gradient(135deg, rgba(218, 101, 86, 0.15), rgba(235, 137, 91, 0.1));
+    background: linear-gradient(
+      135deg,
+      rgba(218, 101, 86, 0.15),
+      rgba(235, 137, 91, 0.1)
+    );
     color: var(--palette-coral);
     display: inline-flex;
     align-items: center;
@@ -374,7 +418,11 @@
     display: flex;
     align-items: center;
     gap: 0.85rem;
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(5, 150, 105, 0.04));
+    background: linear-gradient(
+      135deg,
+      rgba(16, 185, 129, 0.08),
+      rgba(5, 150, 105, 0.04)
+    );
     border: 1px solid rgba(16, 185, 129, 0.25);
     border-radius: var(--radius-md);
     padding: 0.85rem 1rem;
@@ -595,7 +643,9 @@
   }
 
   @keyframes spin {
-    to { transform: rotate(360deg); }
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   /* Preset Chips */

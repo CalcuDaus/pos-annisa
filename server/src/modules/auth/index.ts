@@ -2,6 +2,7 @@ import { Elysia, t } from "elysia";
 import fs from "node:fs";
 import path from "node:path";
 import { getBranches } from "../branches";
+import { createSession, getSession, destroySession, destroyUserSessions } from "./sessions";
 
 const USERS_FILE = path.resolve(process.cwd(), "server/src/data/users.json");
 
@@ -81,10 +82,11 @@ function sanitizeUser(u: any) {
 
 export const authModule = new Elysia({ prefix: "/auth" })
   // 1. Login with email/username + password
-  .post("/login", ({ body }: any) => {
+  .post("/login", ({ body, set }: any) => {
     const users = getUsers();
     const loginInput = (body.login || body.email || body.username || "").toLowerCase().trim();
     const password = body.password || "";
+    const rememberMe = Boolean(body.rememberMe);
 
     const user = users.find((u: any) => 
       (u.email.toLowerCase() === loginInput || u.username.toLowerCase() === loginInput) &&
@@ -92,6 +94,7 @@ export const authModule = new Elysia({ prefix: "/auth" })
     );
 
     if (!user) {
+      set.status = 401;
       return { 
         success: false, 
         error: { code: "INVALID_CREDENTIALS", message: "Email / Username atau password salah!" } 
@@ -107,12 +110,16 @@ export const authModule = new Elysia({ prefix: "/auth" })
       user.branch_name = br ? br.name : "Toko Annisa";
     }
 
-    const token = `token-${user.id}-${Date.now()}`;
+    const session = createSession(user.id, rememberMe);
     return {
       success: true,
       data: {
         user: sanitizeUser(user),
-        token
+        token: session.token,
+        session: {
+          expiresAt: session.expiresAt,
+          rememberMe: session.rememberMe,
+        }
       },
       message: `Selamat datang, ${user.name} (${user.role.toUpperCase()})!`
     };
@@ -121,7 +128,8 @@ export const authModule = new Elysia({ prefix: "/auth" })
       login: t.Optional(t.String()),
       email: t.Optional(t.String()),
       username: t.Optional(t.String()),
-      password: t.String()
+      password: t.String(),
+      rememberMe: t.Optional(t.Boolean())
     })
   })
 
@@ -149,12 +157,16 @@ export const authModule = new Elysia({ prefix: "/auth" })
       targetUser.branch_name = br ? br.name : "Toko Annisa";
     }
 
-    const token = `token-${targetUser.id}-${Date.now()}`;
+    const session = createSession(targetUser.id, false);
     return {
       success: true,
       data: {
         user: sanitizeUser(targetUser),
-        token
+        token: session.token,
+        session: {
+          expiresAt: session.expiresAt,
+          rememberMe: false,
+        }
       },
       message: `Login cepat sebagai ${targetUser.name} (${targetUser.role.toUpperCase()})`
     };
@@ -165,20 +177,53 @@ export const authModule = new Elysia({ prefix: "/auth" })
     })
   })
 
-  // 3. Current User verification
-  .get("/me", ({ headers }: any) => {
+  // 3. Current User & Session verification
+  .get("/me", ({ headers, set }: any) => {
     const authHeader = headers.authorization || "";
-    const users = getUsers();
-    if (authHeader.startsWith("Bearer token-")) {
-      const parts = authHeader.replace("Bearer token-", "").split("-");
-      const userId = parts[0] + "-" + parts[1] + (parts[2] ? "-" + parts[2] : "");
-      const found = users.find((u: any) => u.id === userId);
-      if (found) {
-        return { success: true, data: sanitizeUser(found) };
-      }
+    const session = getSession(authHeader);
+
+    if (!session) {
+      set.status = 401;
+      return { 
+        success: false, 
+        error: { code: "UNAUTHORIZED", message: "Sesi tidak ditemukan atau telah kedaluwarsa. Silakan login kembali." } 
+      };
     }
-    // Default fallback to first owner for seamless UX if no token
-    return { success: true, data: sanitizeUser(users[0]) };
+
+    const users = getUsers();
+    const found = users.find((u: any) => u.id === session.userId);
+    if (!found) {
+      destroySession(authHeader);
+      set.status = 401;
+      return { 
+        success: false, 
+        error: { code: "USER_NOT_FOUND", message: "Pengguna tidak ditemukan." } 
+      };
+    }
+
+    const branches = getBranches();
+    if (found.branch_id === "all") {
+      found.branch_name = "Semua Cabang";
+    } else {
+      const br = branches.find((b: any) => b.id === found.branch_id);
+      found.branch_name = br ? br.name : "Toko Annisa";
+    }
+
+    return { 
+      success: true, 
+      data: sanitizeUser(found),
+      session: {
+        expiresAt: session.expiresAt,
+        rememberMe: session.rememberMe,
+      }
+    };
+  })
+
+  // 4. Logout endpoint to destroy session on server
+  .post("/logout", ({ headers }: any) => {
+    const authHeader = headers.authorization || "";
+    destroySession(authHeader);
+    return { success: true, message: "Sesi berhasil diakhiri." };
   })
 
   // 4. List all users (for Owner / Admin)
@@ -279,6 +324,7 @@ export const authModule = new Elysia({ prefix: "/auth" })
     }
 
     users = users.filter((u: any) => u.id !== params.id);
+    destroyUserSessions(params.id);
     saveUsers(users);
     return { success: true, message: "Pengguna berhasil dihapus" };
   });

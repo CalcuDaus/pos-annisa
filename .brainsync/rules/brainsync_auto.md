@@ -1,7 +1,7 @@
 
 
 # Project Memory — pos-annisa
-> 23 notes | Score threshold: >40
+> 38 notes | Score threshold: >40
 
 ## Safety — Never Run Destructive Commands
 
@@ -18,7 +18,15 @@
 
 **Stack:** TypeScript
 
-## 📝 NOTE: 1 uncommitted file(s) in working tree.\n\n## Project Standards
+## 📝 NOTE: 1 uncommitted file(s) in working tree.\n\n## Important Warnings
+
+- **Low cohesion detected in Domain Cluster 11** — Cluster 11 (16 nodes) has a very low cohesion score (0.07). This sugge
+
+## Active: `.`
+
+- **convention in .gitignore**
+
+## Project Standards
 
 - convention in .gitignore
 - Enable strict mode in tsconfig.json
@@ -76,6 +84,8 @@ Guidance for using the `@tinybirdco/sdk` package to define Tinybird resources in
 
 - [JavaScript/TypeScript] Use === not == (strict equality prevents type coercion bugs)
 - [JavaScript/TypeScript] Use const by default, let when reassignment needed, never var
+- [Docker] Use multi-stage builds to reduce image size
+- [Docker] Don't run as root in containers (use USER directive)
 
 ## Available Tools (ON-DEMAND only)
 - `sys_core_01(q)` — Deep search when stuck
