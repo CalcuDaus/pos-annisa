@@ -225,10 +225,15 @@ class AuthStore {
       this.user = session.user;
       this.token = session.token;
       
-      // Recalculate expiry based on role if session is being restored
-      // This ensures correct expiry even after page refresh
-      const recalculatedExpiry = this.calculateSessionExpiry(session.user.role);
-      this.expiresAt = Math.min(session.expiresAt, recalculatedExpiry);
+      // For owner with long session (30 days), keep the original expiry
+      // For admin and kasir, recalculate to ensure correct daily/hourly limits
+      if (session.user.role === "owner") {
+        this.expiresAt = session.expiresAt;
+      } else {
+        // Recalculate expiry for admin (1 hour) and kasir (until midnight)
+        const recalculatedExpiry = this.calculateSessionExpiry(session.user.role);
+        this.expiresAt = recalculatedExpiry;
+      }
       
       this.isVerifying = true;
 
