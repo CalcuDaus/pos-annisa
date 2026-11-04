@@ -247,6 +247,16 @@ class AuthStore {
         }
 
         this.startIdleTimer();
+        
+        // Enable fullscreen mode after successful login
+        if (browser && document.documentElement.requestFullscreen) {
+          try {
+            await document.documentElement.requestFullscreen();
+          } catch (err) {
+            console.warn("Fullscreen request failed:", err);
+          }
+        }
+        
         alertSuccess("Login Berhasil", `Selamat datang kembali, ${this.user?.name}!`);
         goto("/");
         return true;
@@ -306,6 +316,15 @@ class AuthStore {
         // Quick login selalu menggunakan sessionStorage (tidak disimpan permanen di localStorage)
         this.saveSession(this.user, this.token, this.expiresAt, false);
         this.startIdleTimer();
+
+        // Enable fullscreen mode after successful quick login
+        if (browser && document.documentElement.requestFullscreen) {
+          try {
+            await document.documentElement.requestFullscreen();
+          } catch (err) {
+            console.warn("Fullscreen request failed:", err);
+          }
+        }
 
         alertSuccess("Login Berhasil", `Beralih sebagai ${this.user?.name} (${role.toUpperCase()})`);
         goto("/");
