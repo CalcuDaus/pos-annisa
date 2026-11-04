@@ -224,7 +224,12 @@ class AuthStore {
       // 2. Set state awal dari sesi lokal
       this.user = session.user;
       this.token = session.token;
-      this.expiresAt = session.expiresAt;
+      
+      // Recalculate expiry based on role if session is being restored
+      // This ensures correct expiry even after page refresh
+      const recalculatedExpiry = this.calculateSessionExpiry(session.user.role);
+      this.expiresAt = Math.min(session.expiresAt, recalculatedExpiry);
+      
       this.isVerifying = true;
 
       // 3. Verifikasi token ke backend server
