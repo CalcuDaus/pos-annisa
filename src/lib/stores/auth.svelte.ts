@@ -24,6 +24,9 @@ export interface SessionInfo {
 // 30 menit batas waktu diam tanpa interaksi untuk keamanan kasir
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
+// Session timeout berdasarkan role
+const ADMIN_SESSION_TIMEOUT_MS = 60 * 60 * 1000; // 1 jam untuk admin
+
 class AuthStore {
   user = $state<User | null>(null);
   token = $state<string | null>(null);
@@ -38,6 +41,77 @@ class AuthStore {
 
   private idleTimer: any = null;
   private idleListenersAttached = false;
+  private sessionExpiryTimer: any = null;
+
+  /**
+   * Calculate session expiry time based on user role
+   * - Admin: 1 hour from now
+   * - Kasir: Until midnight (12:00 AM next day)
+   * - Owner: 30 days (default)
+   */
+  private calculateSessionExpiry(role: string): number {
+    const now = new Date();
+    
+    if (role === "admin") {
+      // Admin: 1 hour from now
+      return now.getTime() + ADMIN_SESSION_TIMEOUT_MS;
+    } else if (role === "kasir") {
+      // Kasir: Until midnight (12:00 AM next day)
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0); // Set to next midnight
+      return midnight.getTime();
+    } else {
+      // Owner: 30 days
+      return now.getTime() + 30 * 24 * 60 * 60 * 1000;
+    }
+  }
+
+  /**
+   * Start session expiry timer based on role
+   */
+  private startSessionExpiryTimer() {
+    if (!browser || !this.user || !this.expiresAt) return;
+    
+    this.stopSessionExpiryTimer();
+    
+    const now = Date.now();
+    const timeUntilExpiry = this.expiresAt - now;
+    
+    if (timeUntilExpiry > 0) {
+      this.sessionExpiryTimer = setTimeout(() => {
+        this.handleSessionExpiry();
+      }, timeUntilExpiry);
+    }
+  }
+
+  /**
+   * Stop session expiry timer
+   */
+  private stopSessionExpiryTimer() {
+    if (this.sessionExpiryTimer) {
+      clearTimeout(this.sessionExpiryTimer);
+      this.sessionExpiryTimer = null;
+    }
+  }
+
+  /**
+   * Handle session expiry
+   */
+  private handleSessionExpiry() {
+    if (!this.isAuthenticated) return;
+    
+    const role = this.user?.role || "";
+    let message = "Sesi Anda telah berakhir. Silakan login kembali.";
+    
+    if (role === "admin") {
+      message = "Sesi admin Anda telah berakhir (1 jam). Silakan login kembali untuk keamanan.";
+    } else if (role === "kasir") {
+      message = "Sesi kasir telah berakhir (shift harian berakhir pukul 00:00). Silakan login kembali untuk shift baru.";
+    }
+    
+    console.warn("Session expired for role:", role);
+    this.logout(false, message);
+  }
 
   /**
    * Bersihkan semua storage sesi dan token warisan lama
@@ -170,6 +244,7 @@ class AuthStore {
           // Perbarui data di storage
           this.saveSession(this.user, this.token, this.expiresAt || session.expiresAt, session.rememberMe);
           this.startIdleTimer();
+          this.startSessionExpiryTimer();
         } else {
           // Token ditolak server (misal sesi dihapus / user dihapus / backend restart tanpa persistensi)
           console.warn("Backend menolak sesi:", res.error);
@@ -223,7 +298,9 @@ class AuthStore {
         const { user, token, session } = res.data.data;
         this.user = user;
         this.token = token;
-        this.expiresAt = session?.expiresAt || Date.now() + 12 * 60 * 60 * 1000;
+        
+        // Calculate expiry based on user role
+        this.expiresAt = this.calculateSessionExpiry(user.role);
 
         // Simpan sesi dengan strategi RememberMe
         this.saveSession(this.user, this.token, this.expiresAt, rememberMe);
@@ -247,6 +324,7 @@ class AuthStore {
         }
 
         this.startIdleTimer();
+        this.startSessionExpiryTimer();
         
         // Enable fullscreen mode after successful login
         if (browser && document.documentElement.requestFullscreen) {
@@ -311,11 +389,14 @@ class AuthStore {
         const { user, token, session } = res.data.data;
         this.user = user;
         this.token = token;
-        this.expiresAt = session?.expiresAt || Date.now() + 12 * 60 * 60 * 1000;
+        
+        // Calculate expiry based on user role
+        this.expiresAt = this.calculateSessionExpiry(user.role);
 
         // Quick login selalu menggunakan sessionStorage (tidak disimpan permanen di localStorage)
         this.saveSession(this.user, this.token, this.expiresAt, false);
         this.startIdleTimer();
+        this.startSessionExpiryTimer();
 
         // Enable fullscreen mode after successful quick login
         if (browser && document.documentElement.requestFullscreen) {
@@ -352,6 +433,7 @@ class AuthStore {
   async logout(quiet = false, message = "Anda telah keluar dari aplikasi.") {
     const currentToken = this.token;
     this.stopIdleTimer();
+    this.stopSessionExpiryTimer();
     this.clearSession();
     this.user = null;
     this.token = null;
