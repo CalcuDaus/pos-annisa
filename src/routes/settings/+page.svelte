@@ -1,0 +1,663 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    Settings,
+    Lock,
+    Key,
+    Save,
+    Eye,
+    EyeOff,
+    User,
+    Mail,
+    Shield,
+    Download,
+    CheckCircle2,
+    Smartphone,
+    Monitor,
+    RefreshCw
+  } from "lucide-svelte";
+  import { auth } from "$lib/stores/auth.svelte";
+  import { alertSuccess, alertError, alertWarning } from "$lib/swal";
+  import { api } from "$lib/api";
+
+  let currentPassword = $state("");
+  let newPassword = $state("");
+  let confirmPassword = $state("");
+  let showCurrentPassword = $state(false);
+  let showNewPassword = $state(false);
+  let showConfirmPassword = $state(false);
+  let isSubmitting = $state(false);
+
+  // PWA Install
+  let deferredPrompt = $state<any>(null);
+  let isInstallable = $state(false);
+  let isInstalled = $state(false);
+
+  $effect(() => {
+    // Check if app is already installed
+    if (window.matchMedia('(display-mode: standalone)').matches) {
+      isInstalled = true;
+    }
+  });
+
+  async function handleChangePassword(e: Event) {
+    e.preventDefault();
+
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      alertError("Lengkapi Form", "Semua field password harus diisi");
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      alertError("Password Tidak Cocok", "Password baru dan konfirmasi password tidak sama");
+      return;
+    }
+
+    if (newPassword.length < 6) {
+      alertError("Password Terlalu Pendek", "Password minimal 6 karakter");
+      return;
+    }
+
+    isSubmitting = true;
+
+    try {
+      const res = await api.api.v1.auth["change-password"].post({
+        currentPassword,
+        newPassword
+      }, {
+        headers: {
+          authorization: `Bearer ${auth.token}`
+        }
+      });
+
+      if (res.data?.success) {
+        alertSuccess("Password Berhasil Diubah", "Password Anda telah diperbarui");
+        currentPassword = "";
+        newPassword = "";
+        confirmPassword = "";
+      } else {
+        alertError("Gagal Ubah Password", res.data?.error?.message || "Terjadi kesalahan");
+      }
+    } catch (err: any) {
+      alertError("Terjadi Kesalahan", err.message || "Gagal mengubah password");
+    } finally {
+      isSubmitting = false;
+    }
+  }
+
+  async function handleInstallPWA() {
+    if (!deferredPrompt) {
+      alertWarning("Tidak Dapat Install", "Aplikasi sudah terinstall atau browser tidak mendukung PWA");
+      return;
+    }
+
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+
+    if (outcome === 'accepted') {
+      alertSuccess("Berhasil Install", "Aplikasi POS-Annisa telah ditambahkan ke home screen");
+      isInstalled = true;
+    }
+
+    deferredPrompt = null;
+    isInstallable = false;
+  }
+
+  onMount(() => {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      isInstallable = true;
+    });
+
+    window.addEventListener('appinstalled', () => {
+      isInstalled = true;
+      deferredPrompt = null;
+      isInstallable = false;
+    });
+  });
+</script>
+
+<svelte:head>
+  <title>Pengaturan | POS-Annisa</title>
+</svelte:head>
+
+<div class="settings-page-wrapper">
+  <!-- Page Header -->
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Pengaturan Akun</h1>
+      <p class="page-subtitle">
+        Kelola informasi akun dan keamanan Anda
+      </p>
+    </div>
+  </div>
+
+  <div class="settings-grid">
+    <!-- Left Column: Account Info -->
+    <div class="settings-section">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-header-icon">
+            <User size={20} />
+          </div>
+          <div>
+            <h2 class="card-title">Informasi Akun</h2>
+            <p class="card-subtitle">Data profil pengguna Anda</p>
+          </div>
+        </div>
+
+        <div class="account-info-grid">
+          <div class="info-row">
+            <span class="info-label">Nama Lengkap</span>
+            <strong class="info-value">{auth.user?.name || '-'}</strong>
+          </div>
+
+          <div class="info-row">
+            <span class="info-label">
+              <Mail size={14} style="display: inline; vertical-align: middle;" />
+              Email
+            </span>
+            <strong class="info-value">{auth.user?.email || '-'}</strong>
+          </div>
+
+          <div class="info-row">
+            <span class="info-label">Username</span>
+            <strong class="info-value font-mono">{auth.user?.username || '-'}</strong>
+          </div>
+
+          <div class="info-row">
+            <span class="info-label">
+              <Shield size={14} style="display: inline; vertical-align: middle;" />
+              Role / Jabatan
+            </span>
+            <span class="role-badge role-{auth.user?.role}">
+              {auth.user?.role?.toUpperCase() || '-'}
+            </span>
+          </div>
+
+          <div class="info-row">
+            <span class="info-label">Cabang</span>
+            <strong class="info-value">{auth.user?.branch_name || 'Semua Cabang'}</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- PWA Install Card -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-header-icon">
+            <Smartphone size={20} />
+          </div>
+          <div>
+            <h2 class="card-title">Install Aplikasi (PWA)</h2>
+            <p class="card-subtitle">Gunakan seperti aplikasi native</p>
+          </div>
+        </div>
+
+        <div class="pwa-content">
+          {#if isInstalled}
+            <div class="pwa-status installed">
+              <CheckCircle2 size={24} />
+              <div>
+                <strong>Aplikasi Sudah Terinstall</strong>
+                <p>Anda dapat menggunakan POS-Annisa dari home screen</p>
+              </div>
+            </div>
+          {:else if isInstallable}
+            <div class="pwa-status installable">
+              <Download size={24} />
+              <div>
+                <strong>Siap untuk Install</strong>
+                <p>Install aplikasi untuk akses lebih cepat dan offline support</p>
+              </div>
+            </div>
+            <button type="button" class="btn btn-primary" onclick={handleInstallPWA}>
+              <Download size={16} />
+              Install Aplikasi ke Device
+            </button>
+          {:else}
+            <div class="pwa-status not-available">
+              <Monitor size={24} />
+              <div>
+                <strong>Gunakan di Browser</strong>
+                <p>
+                  {#if isInstalled}
+                    Aplikasi sudah terinstall di device ini
+                  {:else}
+                    Install tersedia di Chrome/Edge/Safari mobile
+                  {/if}
+                </p>
+              </div>
+            </div>
+          {/if}
+
+          <div class="pwa-benefits">
+            <p class="text-sm text-muted" style="margin-bottom: 0.5rem;"><strong>Keuntungan Install PWA:</strong></p>
+            <ul class="benefits-list">
+              <li>✓ Akses cepat dari home screen</li>
+              <li>✓ Mode fullscreen seperti native app</li>
+              <li>✓ Loading lebih cepat dengan caching</li>
+              <li>✓ Notifikasi push (coming soon)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Change Password -->
+    <div class="settings-section">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-header-icon">
+            <Lock size={20} />
+          </div>
+          <div>
+            <h2 class="card-title">Ubah Password</h2>
+            <p class="card-subtitle">Perbarui password untuk keamanan akun</p>
+          </div>
+        </div>
+
+        <form onsubmit={handleChangePassword} class="password-form">
+          <!-- Current Password -->
+          <div class="form-group">
+            <label for="current-password" class="form-label">
+              Password Saat Ini
+            </label>
+            <div class="input-icon-wrap">
+              <span class="input-icon">
+                <Key size={16} />
+              </span>
+              <input
+                id="current-password"
+                type={showCurrentPassword ? "text" : "password"}
+                bind:value={currentPassword}
+                class="input input-with-icon font-mono"
+                placeholder="••••••••"
+                required
+              />
+              <button
+                type="button"
+                class="password-toggle-btn"
+                onclick={() => (showCurrentPassword = !showCurrentPassword)}
+              >
+                {#if showCurrentPassword}
+                  <EyeOff size={16} />
+                {:else}
+                  <Eye size={16} />
+                {/if}
+              </button>
+            </div>
+          </div>
+
+          <!-- New Password -->
+          <div class="form-group">
+            <label for="new-password" class="form-label">
+              Password Baru
+            </label>
+            <div class="input-icon-wrap">
+              <span class="input-icon">
+                <Lock size={16} />
+              </span>
+              <input
+                id="new-password"
+                type={showNewPassword ? "text" : "password"}
+                bind:value={newPassword}
+                class="input input-with-icon font-mono"
+                placeholder="••••••••"
+                minlength="6"
+                required
+              />
+              <button
+                type="button"
+                class="password-toggle-btn"
+                onclick={() => (showNewPassword = !showNewPassword)}
+              >
+                {#if showNewPassword}
+                  <EyeOff size={16} />
+                {:else}
+                  <Eye size={16} />
+                {/if}
+              </button>
+            </div>
+            <span class="help-text">Minimal 6 karakter</span>
+          </div>
+
+          <!-- Confirm Password -->
+          <div class="form-group">
+            <label for="confirm-password" class="form-label">
+              Konfirmasi Password Baru
+            </label>
+            <div class="input-icon-wrap">
+              <span class="input-icon">
+                <Lock size={16} />
+              </span>
+              <input
+                id="confirm-password"
+                type={showConfirmPassword ? "text" : "password"}
+                bind:value={confirmPassword}
+                class="input input-with-icon font-mono"
+                placeholder="••••••••"
+                required
+              />
+              <button
+                type="button"
+                class="password-toggle-btn"
+                onclick={() => (showConfirmPassword = !showConfirmPassword)}
+              >
+                {#if showConfirmPassword}
+                  <EyeOff size={16} />
+                {:else}
+                  <Eye size={16} />
+                {/if}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            class="btn btn-primary btn-lg"
+            disabled={isSubmitting}
+            style="width: 100%; margin-top: 0.5rem;"
+          >
+            {#if isSubmitting}
+              <RefreshCw size={18} class="spinning" />
+              Menyimpan...
+            {:else}
+              <Save size={18} />
+              Simpan Password Baru
+            {/if}
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .settings-page-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    padding-bottom: 2rem;
+  }
+
+  .page-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .page-title {
+    font-size: 1.75rem;
+    font-weight: 800;
+    color: var(--text-main);
+    margin-bottom: 0.25rem;
+  }
+
+  .page-subtitle {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+  }
+
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  @media (max-width: 1024px) {
+    .settings-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+  }
+
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 1.5rem;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .card-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .card-header-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: rgba(218, 101, 86, 0.1);
+    color: var(--palette-coral);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .card-title {
+    font-size: 1.1rem;
+    font-weight: 800;
+    color: var(--text-main);
+    margin-bottom: 0.2rem;
+  }
+
+  .card-subtitle {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+  }
+
+  /* Account Info */
+  .account-info-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.75rem;
+    background: var(--bg-input);
+    border-radius: var(--radius-md);
+    gap: 1rem;
+  }
+
+  .info-label {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .info-value {
+    font-size: 0.9rem;
+    color: var(--text-main);
+    text-align: right;
+  }
+
+  .role-badge {
+    font-size: 0.75rem;
+    font-weight: 800;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    letter-spacing: 0.05em;
+  }
+
+  .role-owner {
+    background: rgba(218, 101, 86, 0.15);
+    color: var(--palette-coral);
+  }
+
+  .role-admin {
+    background: rgba(235, 137, 91, 0.15);
+    color: var(--palette-peach);
+  }
+
+  .role-kasir {
+    background: rgba(16, 185, 129, 0.15);
+    color: #10b981;
+  }
+
+  /* PWA Content */
+  .pwa-content {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .pwa-status {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem;
+    border-radius: var(--radius-md);
+  }
+
+  .pwa-status.installed {
+    background: rgba(16, 185, 129, 0.1);
+    color: #10b981;
+    border: 1px solid rgba(16, 185, 129, 0.25);
+  }
+
+  .pwa-status.installable {
+    background: rgba(59, 130, 246, 0.1);
+    color: #3b82f6;
+    border: 1px solid rgba(59, 130, 246, 0.25);
+  }
+
+  .pwa-status.not-available {
+    background: var(--bg-input);
+    color: var(--text-muted);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .pwa-status strong {
+    display: block;
+    font-size: 0.95rem;
+    margin-bottom: 0.2rem;
+    color: var(--text-main);
+  }
+
+  .pwa-status p {
+    font-size: 0.8rem;
+    margin: 0;
+    color: var(--text-muted);
+  }
+
+  .pwa-benefits {
+    padding: 1rem;
+    background: var(--bg-input);
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .benefits-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .benefits-list li {
+    font-size: 0.85rem;
+    color: var(--text-main);
+  }
+
+  /* Password Form */
+  .password-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.2rem;
+  }
+
+  .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .form-label {
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+
+  .input-icon-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+  }
+
+  .input-icon {
+    position: absolute;
+    left: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 5;
+  }
+
+  .input-with-icon {
+    width: 100%;
+    padding: 0.85rem 3rem 0.85rem 3.25rem !important;
+    font-size: 0.95rem;
+    border-radius: var(--radius-md);
+    background: var(--input-bg);
+    border: 1.5px solid var(--border-color);
+    color: var(--text-main);
+    transition: all 0.2s ease;
+  }
+
+  .input-with-icon:focus {
+    outline: none;
+    border-color: var(--palette-coral);
+    box-shadow: 0 0 0 3px rgba(218, 101, 86, 0.15);
+  }
+
+  .password-toggle-btn {
+    position: absolute;
+    right: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 0.35rem;
+    display: flex;
+    align-items: center;
+    border-radius: 4px;
+    transition: color 0.2s ease;
+    z-index: 5;
+  }
+
+  .password-toggle-btn:hover {
+    color: var(--text-main);
+  }
+
+  .help-text {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+</style>

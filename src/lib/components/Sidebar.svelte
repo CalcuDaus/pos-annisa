@@ -17,7 +17,8 @@
     Store,
     Crown,
     ShieldCheck,
-    X
+    X,
+    Settings
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
@@ -121,30 +122,42 @@
   </nav>
 
   <div class="sidebar-footer">
-    <div class="avatar-badge">
-      {auth.user?.name ? auth.user.name.slice(0, 2).toUpperCase() : "US"}
-    </div>
-    <div style="flex: 1; min-width: 0;">
-      <p style="font-size: 0.82rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-main);">
-        {auth.user?.name || "Pengguna"}
-      </p>
-      <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.2rem; flex-wrap: wrap;">
-        {#if auth.isOwner}
-          <span class="badge" style="background: rgba(235, 137, 91, 0.2); color: #d97706; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
-            <Crown size={11} strokeWidth={2.4} /> OWNER
+    <!-- Settings Link -->
+    <a 
+      href="/settings" 
+      class="settings-link {page.url.pathname === '/settings' ? 'settings-active' : ''}"
+      onclick={() => ui.closeSidebar()}
+    >
+      <Settings size={18} />
+      <span>Pengaturan</span>
+    </a>
+
+    <div class="user-info">
+      <div class="avatar-badge">
+        {auth.user?.name ? auth.user.name.slice(0, 2).toUpperCase() : "US"}
+      </div>
+      <div style="flex: 1; min-width: 0;">
+        <p style="font-size: 0.82rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-main);">
+          {auth.user?.name || "Pengguna"}
+        </p>
+        <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.2rem; flex-wrap: wrap;">
+          {#if auth.isOwner}
+            <span class="badge" style="background: rgba(235, 137, 91, 0.2); color: #d97706; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+              <Crown size={11} strokeWidth={2.4} /> OWNER
+            </span>
+          {:else if auth.isAdmin}
+            <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #059669; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+              <ShieldCheck size={11} strokeWidth={2.4} /> ADMIN
+            </span>
+          {:else}
+            <span class="badge" style="background: rgba(59, 130, 246, 0.2); color: #2563eb; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+              <CreditCard size={11} strokeWidth={2.4} /> KASIR
+            </span>
+          {/if}
+          <span style="font-size: 0.65rem; color: var(--text-muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100px;">
+            {branch.activeBranchId === 'all' ? 'Semua Cabang' : branch.activeBranchName}
           </span>
-        {:else if auth.isAdmin}
-          <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #059669; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
-            <ShieldCheck size={11} strokeWidth={2.4} /> ADMIN
-          </span>
-        {:else}
-          <span class="badge" style="background: rgba(59, 130, 246, 0.2); color: #2563eb; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
-            <CreditCard size={11} strokeWidth={2.4} /> KASIR
-          </span>
-        {/if}
-        <span style="font-size: 0.65rem; color: var(--text-muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100px;">
-          {branch.activeBranchId === 'all' ? 'Semua Cabang' : branch.activeBranchName}
-        </span>
+        </div>
       </div>
     </div>
   </div>
@@ -239,9 +252,43 @@
     padding: 1rem 1.25rem;
     border-top: 1px solid var(--border-subtle);
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 0.75rem;
     background: var(--bg-surface);
+  }
+
+  .settings-link {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: all 0.2s ease;
+  }
+
+  .settings-link:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--palette-coral);
+    color: var(--palette-coral);
+  }
+
+  .settings-link.settings-active {
+    background: linear-gradient(90deg, rgba(218, 101, 86, 0.15), rgba(235, 137, 91, 0.08));
+    color: var(--palette-coral);
+    border-color: var(--palette-coral);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .user-info {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
   }
 
   .avatar-badge {

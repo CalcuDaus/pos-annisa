@@ -329,4 +329,65 @@ export const authModule = new Elysia({ prefix: "/auth" })
     destroyUserSessions(params.id);
     saveUsers(users);
     return { success: true, message: "Pengguna berhasil dihapus" };
+  })
+
+  // 8. Change Password
+  .post("/change-password", ({ headers, body, set }: any) => {
+    const authHeader = headers.authorization || "";
+    const session = getSession(authHeader);
+
+    if (!session) {
+      set.status = 401;
+      return { 
+        success: false, 
+        error: { code: "UNAUTHORIZED", message: "Sesi tidak valid. Silakan login kembali." } 
+      };
+    }
+
+    const users = getUsers();
+    const userIdx = users.findIndex((u: any) => u.id === session.userId);
+    
+    if (userIdx === -1) {
+      set.status = 404;
+      return { 
+        success: false, 
+        error: { code: "USER_NOT_FOUND", message: "Pengguna tidak ditemukan." } 
+      };
+    }
+
+    const user = users[userIdx];
+    
+    // Verify current password
+    if (user.password !== body.currentPassword) {
+      set.status = 400;
+      return { 
+        success: false, 
+        error: { code: "INVALID_PASSWORD", message: "Password saat ini tidak sesuai." } 
+      };
+    }
+
+    // Validate new password
+    if (!body.newPassword || body.newPassword.length < 6) {
+      set.status = 400;
+      return { 
+        success: false, 
+        error: { code: "INVALID_INPUT", message: "Password baru minimal 6 karakter." } 
+      };
+    }
+
+    // Update password
+    users[userIdx].password = body.newPassword;
+    users[userIdx].updated_at = new Date().toISOString();
+    
+    saveUsers(users);
+    
+    return { 
+      success: true, 
+      message: "Password berhasil diubah. Silakan login kembali dengan password baru." 
+    };
+  }, {
+    body: t.Object({
+      currentPassword: t.String(),
+      newPassword: t.String()
+    })
   });
