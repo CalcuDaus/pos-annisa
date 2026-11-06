@@ -77,10 +77,19 @@ class AuthStore {
     const now = Date.now();
     const timeUntilExpiry = this.expiresAt - now;
     
+    console.log("[Session Timer] Starting for role:", this.user.role, "Time until expiry:", Math.round(timeUntilExpiry / 1000 / 60), "minutes");
+    
     if (timeUntilExpiry > 0) {
       this.sessionExpiryTimer = setTimeout(() => {
         this.handleSessionExpiry();
       }, timeUntilExpiry);
+    } else {
+      console.error("[Session Timer] Session already expired! Time until expiry:", timeUntilExpiry);
+      // Don't logout immediately if just logged in
+      // This might be a race condition or clock skew
+      if (timeUntilExpiry < -60000) { // More than 1 minute expired
+        this.handleSessionExpiry();
+      }
     }
   }
 
