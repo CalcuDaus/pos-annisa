@@ -110,7 +110,8 @@ export const authModule = new Elysia({ prefix: "/auth" })
       user.branch_name = br ? br.name : "Toko Annisa";
     }
 
-    const session = createSession(user.id, rememberMe);
+    const isOwner = user.role === "owner";
+    const session = createSession(user.id, rememberMe || isOwner);
     return {
       success: true,
       data: {
@@ -157,7 +158,8 @@ export const authModule = new Elysia({ prefix: "/auth" })
       targetUser.branch_name = br ? br.name : "Toko Annisa";
     }
 
-    const session = createSession(targetUser.id, false);
+    const isOwner = targetUser.role === "owner";
+    const session = createSession(targetUser.id, isOwner);
     return {
       success: true,
       data: {

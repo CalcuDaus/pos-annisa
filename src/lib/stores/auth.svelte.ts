@@ -42,6 +42,7 @@ class AuthStore {
   private idleTimer: any = null;
   private idleListenersAttached = false;
   private sessionExpiryTimer: any = null;
+  private sessionCheckInterval: any = null;
 
   /**
    * Calculate session expiry time based on user role
@@ -78,12 +79,27 @@ class AuthStore {
     const timeUntilExpiry = this.expiresAt - now;
     
     console.log("[Session Timer] Starting for role:", this.user.role, "Time until expiry:", Math.round(timeUntilExpiry / 1000 / 60), "minutes");
-    
-    if (timeUntilExpiry > 0) {
+
+    // 1. Cek berkala setiap 30 detik (heartbeat interval)
+    // Pendekatan ini aman dari integer overflow, tahan mode sleep/wake laptop, dan ramah baterai
+    this.sessionCheckInterval = setInterval(() => {
+      if (!this.isAuthenticated || !this.expiresAt) return;
+      if (Date.now() >= this.expiresAt) {
+        console.warn("[Session Timer] Sesi kedaluwarsa via pemeriksaan periodik.");
+        this.handleSessionExpiry();
+      }
+    }, 30000);
+
+    // 2. Batas aman delay setTimeout di JavaScript adalah 24 jam (86.400.000 ms).
+    // PERINGATAN KRITIS: setTimeout di JavaScript memakai 32-bit signed integer (maks 2.147.483.647 ms ≈ 24.8 hari).
+    // Nilai 30 hari (2.592.000.000 ms) pada akun Owner menyebabkan integer overflow ke 1 ms sehingga langsung logout seketika!
+    const MAX_SAFE_DELAY_MS = 24 * 60 * 60 * 1000; // 24 jam
+
+    if (timeUntilExpiry > 0 && timeUntilExpiry <= MAX_SAFE_DELAY_MS) {
       this.sessionExpiryTimer = setTimeout(() => {
         this.handleSessionExpiry();
       }, timeUntilExpiry);
-    } else {
+    } else if (timeUntilExpiry <= 0) {
       console.error("[Session Timer] Session already expired! Time until expiry:", timeUntilExpiry);
       // Don't logout immediately if just logged in
       // This might be a race condition or clock skew
@@ -94,12 +110,16 @@ class AuthStore {
   }
 
   /**
-   * Stop session expiry timer
+   * Stop session expiry timer and interval
    */
   private stopSessionExpiryTimer() {
     if (this.sessionExpiryTimer) {
       clearTimeout(this.sessionExpiryTimer);
       this.sessionExpiryTimer = null;
+    }
+    if (this.sessionCheckInterval) {
+      clearInterval(this.sessionCheckInterval);
+      this.sessionCheckInterval = null;
     }
   }
 

@@ -1,7 +1,7 @@
 
 
 # Project Memory — pos-annisa
-> 38 notes | Score threshold: >40
+> 39 notes | Score threshold: >40
 
 ## Safety — Never Run Destructive Commands
 
@@ -18,24 +18,23 @@
 
 **Stack:** TypeScript
 
-## 📝 NOTE: 1 uncommitted file(s) in working tree.\n\n## Important Warnings
-
-- **Low cohesion detected in Domain Cluster 11** — Cluster 11 (16 nodes) has a very low cohesion score (0.07). This sugge
-
-## Active: `.`
+## 📝 NOTE: 1 uncommitted file(s) in working tree.\n\n## Active: `.`
 
 - **convention in .gitignore**
+- **what-changed in app-manifest.js — confirmed 3x**
+- **what-changed in service-worker.js — confirmed 3x**
+- **what-changed in route_meta_data.json — confirmed 3x**
 
 ## Project Standards
 
 - convention in .gitignore
-- Enable strict mode in tsconfig.json
-- Prefer Array methods (map, filter, reduce) over manual loops
-- Use template literals for string interpolation, not concatenation
-- Use optional chaining (?.) and nullish coalescing (??) for safe access
-- Use const by default, let when reassignment needed, never var
 - Version your API from day 1 (/api/v1/)
 - Use consistent response format across all endpoints
+- Implement soft delete for important data — don't hard delete without confirmation
+- Handle timezone correctly — store UTC, display in user's timezone
+- Make layouts responsive from the start — mobile-first approach
+- Disable submit button during form submission — prevent double-submit
+- Always add empty states ("No items yet" with call-to-action)
 
 ## Verified Best Practices
 
