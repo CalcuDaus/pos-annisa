@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Offline - POS-Annisa</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: linear-gradient(135deg, #1a1412 0%, #2d1f1a 100%);
+      color: #fdf6f2;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+    }
+    
+    .offline-container {
+      text-align: center;
+      max-width: 500px;
+    }
+    
+    .icon {
+      width: 120px;
+      height: 120px;
+      margin: 0 auto 2rem;
+      background: rgba(218, 101, 86, 0.15);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 3rem;
+    }
+    
+    h1 {
+      font-size: 2rem;
+      font-weight: 800;
+      margin-bottom: 1rem;
+      color: #da6556;
+    }
+    
+    p {
+      font-size: 1rem;
+      color: #b8a99c;
+      line-height: 1.6;
+      margin-bottom: 2rem;
+    }
+    
+    .retry-btn {
+      background: linear-gradient(135deg, #da6556, #eb895b);
+      color: white;
+      border: none;
+      padding: 1rem 2rem;
+      border-radius: 12px;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(218, 101, 86, 0.4);
+      transition: transform 0.2s ease;
+    }
+    
+    .retry-btn:hover {
+      transform: translateY(-2px);
+    }
+    
+    .retry-btn:active {
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="offline-container">
+    <div class="icon">📡</div>
+    <h1>Tidak Ada Koneksi</h1>
+    <p>
+      Anda sedang offline. POS-Annisa memerlukan koneksi internet untuk beroperasi.
+      Silakan periksa koneksi Anda dan coba lagi.
+    </p>
+    <button class="retry-btn" onclick="window.location.reload()">
+      Coba Lagi
+    </button>
+  </div>
+</body>
+</html>

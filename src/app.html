@@ -5,6 +5,16 @@
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>POS Annisa — Smart POS & Financial Agent</title>
+		
+		<!-- PWA Meta Tags -->
+		<meta name="description" content="Hybrid POS & Financial Agent - Multi Cabang & Multi Role">
+		<meta name="theme-color" content="#da6556">
+		<link rel="manifest" href="%sveltekit.assets%/manifest.json">
+		<link rel="apple-touch-icon" href="%sveltekit.assets%/icon-192.svg">
+		<meta name="apple-mobile-web-app-capable" content="yes">
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+		<meta name="apple-mobile-web-app-title" content="POS-Annisa">
+		
 		<link rel="preconnect" href="https://fonts.googleapis.com">
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 		<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -17,6 +27,22 @@
 				} catch (e) {}
 			})();
 		</script>
+		
+		<!-- Service Worker Registration -->
+		<script>
+			if ('serviceWorker' in navigator) {
+				window.addEventListener('load', () => {
+					navigator.serviceWorker.register('/service-worker.js')
+						.then(registration => {
+							console.log('ServiceWorker registered:', registration.scope);
+						})
+						.catch(err => {
+							console.log('ServiceWorker registration failed:', err);
+						});
+				});
+			}
+		</script>
+		
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
