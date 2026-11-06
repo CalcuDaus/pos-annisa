@@ -212,7 +212,7 @@ class AuthStore {
       const now = Date.now();
       // 1. Cek apakah sesi lokal sudah melewati batas waktu kadaluarsa
       if (session.expiresAt && now > session.expiresAt) {
-        console.warn("Sesi lokal telah kedaluwarsa.");
+        console.warn("Sesi lokal telah kedaluwarsa. Role:", session.user.role, "Expired at:", new Date(session.expiresAt), "Now:", new Date(now));
         this.clearSession();
         this.user = null;
         this.token = null;
@@ -229,6 +229,7 @@ class AuthStore {
       // For admin and kasir, recalculate to ensure correct daily/hourly limits
       if (session.user.role === "owner") {
         this.expiresAt = session.expiresAt;
+        console.log("Owner session restored. Expires at:", new Date(this.expiresAt), "Valid for:", Math.round((this.expiresAt - now) / 1000 / 60 / 60 / 24), "days");
       } else {
         // Recalculate expiry for admin (1 hour) and kasir (until midnight)
         const recalculatedExpiry = this.calculateSessionExpiry(session.user.role);
@@ -298,6 +299,9 @@ class AuthStore {
    */
   async login(loginInput: string, passwordInput: string, rememberMe = false) {
     try {
+      // Clear any existing session before login to prevent conflicts
+      this.clearSession();
+      
       const res = await api.api.v1.auth.login.post({
         login: loginInput,
         password: passwordInput,
@@ -311,6 +315,8 @@ class AuthStore {
         
         // Calculate expiry based on user role
         this.expiresAt = this.calculateSessionExpiry(user.role);
+        
+        console.log("Login successful. Role:", user.role, "Expires at:", new Date(this.expiresAt), "Valid for:", Math.round((this.expiresAt - Date.now()) / 1000 / 60 / 60 / 24), "days");
 
         // Simpan sesi dengan strategi RememberMe
         this.saveSession(this.user, this.token, this.expiresAt, rememberMe);
