@@ -121,6 +121,7 @@ export interface ExchangeTransactionRecord {
   principal_amount: number;
   admin_fee: number;
   total_received: number;
+  fee_settlement?: "add_cash" | "deduct_cash" | "add_digital";
   note: string | null;
   created_at: string;
   digital_account?: AccountRecord | null;
@@ -164,5 +165,8 @@ export interface ExpenseRecord {
   amount: number;
   category: string;
   description: string | null;
+  account_id?: number | null;
+  account_name?: string | null;
+  branch_id?: string;
   created_at: string;
 }

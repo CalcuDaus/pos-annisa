@@ -222,6 +222,7 @@ const SCHEMA_STATEMENTS: string[] = [
     principal_amount REAL NOT NULL CHECK (principal_amount > 0),
     admin_fee REAL NOT NULL DEFAULT 0.00,
     total_received REAL NOT NULL,
+    fee_settlement TEXT NOT NULL DEFAULT 'add_cash',
     note TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
@@ -264,6 +265,8 @@ const SCHEMA_STATEMENTS: string[] = [
     amount REAL NOT NULL CHECK (amount >= 0),
     category TEXT NOT NULL,
     description TEXT,
+    account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    branch_id TEXT NOT NULL DEFAULT 'all',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
   `CREATE TABLE IF NOT EXISTS debts (
@@ -291,6 +294,26 @@ const SCHEMA_STATEMENTS: string[] = [
     note TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
+  `CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    user_id TEXT,
+    branch_id TEXT NOT NULL DEFAULT 'all',
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    payload_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS idempotency_keys (
+    key TEXT PRIMARY KEY,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
   `CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
@@ -303,15 +326,36 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_incomes_date ON incomes(date)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date)`,
   `CREATE INDEX IF NOT EXISTS idx_inventory_product_created ON inventory_logs(product_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_chat_session_created ON ai_chat_messages(session_id, created_at ASC, id ASC)`,
 ];
+
+const CURRENT_SCHEMA_VERSION = "2";
+
+async function ensureColumn(
+  client: Client,
+  table: string,
+  column: string,
+  definition: string
+): Promise<void> {
+  const info = await client.execute(`PRAGMA table_info(${table})`);
+  const exists = info.rows.some((r) => String(r.name) === column);
+  if (!exists) {
+    await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<void> {
   if (!forceDdl) {
     const existing = await client.execute(
-      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'branches', 'accounts')"
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'branches', 'accounts', 'app_settings', 'ai_chat_messages', 'idempotency_keys')"
     );
-    if (Number(existing.rows[0]?.cnt ?? 0) === 4) {
-      return;
+    if (Number(existing.rows[0]?.cnt ?? 0) === 7) {
+      const verRes = await client.execute(
+        "SELECT value FROM app_settings WHERE key = 'schema_version' LIMIT 1"
+      );
+      if (String(verRes.rows[0]?.value ?? "") === CURRENT_SCHEMA_VERSION) {
+        return;
+      }
     }
   }
 
@@ -320,6 +364,16 @@ async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<
     SCHEMA_STATEMENTS.map((sql): InStatement => ({ sql, args: [] })),
     "write"
   );
+
+  // Additive column upgrades for existing Turso databases
+  await ensureColumn(client, "exchange_transactions", "fee_settlement", "TEXT NOT NULL DEFAULT 'add_cash'");
+  await ensureColumn(client, "expenses", "account_id", "INTEGER REFERENCES accounts(id) ON DELETE SET NULL");
+  await ensureColumn(client, "expenses", "branch_id", "TEXT NOT NULL DEFAULT 'all'");
+
+  await client.execute({
+    sql: "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('schema_version', ?, ?)",
+    args: [CURRENT_SCHEMA_VERSION, new Date().toISOString()],
+  });
 
   // Seed default branches if table is empty
   const branchCount = await client.execute("SELECT COUNT(*) AS cnt FROM branches");

@@ -18,7 +18,8 @@
     Crown,
     ShieldCheck,
     X,
-    Settings
+    Settings,
+    Sparkles
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
@@ -41,7 +42,8 @@
 
     // 1. Menu Utama
     const mainItems: MenuItem[] = [
-      { label: "Dashboard", href: "/", icon: LayoutDashboard }
+      { label: "Dashboard", href: "/", icon: LayoutDashboard },
+      { label: "Asisten AI Kasir", href: "/ai-assistant", icon: Sparkles, badge: "AI" }
     ];
     if (role === "owner" || role === "admin") {
       mainItems.push({ label: "Laporan & Audit", href: "/reports", icon: BarChart3 });

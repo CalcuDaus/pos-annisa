@@ -12,13 +12,18 @@
     Wallet,
     Calendar,
     Filter,
-    Globe
+    Globe,
+    ShieldCheck,
+    AlertTriangle,
+    Sparkles
   } from "lucide-svelte";
   import { api } from "$lib/api";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
+  import { ui } from "$lib/stores/ui.svelte";
 
   let reconcile = $state<any[]>([]);
+  let auditSummary = $state<any>(null);
   let mutations = $state<any[]>([]);
   let summaryData = $state<any>(null);
   let isLoading = $state(true);
@@ -40,7 +45,10 @@
         (api.api.v1.dashboard.summary as any).get({ query: { branchId: activeBranch } })
       ]);
 
-      if (rRes.data?.success && rRes.data.data) reconcile = rRes.data.data;
+      if (rRes.data?.success && rRes.data.data) {
+        reconcile = rRes.data.data;
+        auditSummary = (rRes.data as any).auditSummary || null;
+      }
       if (mRes.data?.success && mRes.data.data) mutations = mRes.data.data;
       if (sRes.data?.success && sRes.data.data) summaryData = sRes.data.data;
     } catch (e) {
@@ -54,6 +62,13 @@
     currentFilter = bId;
     loadData();
   }
+
+  $effect(() => {
+    const _v = ui.dataVersion;
+    if (!isLoading) {
+      loadData();
+    }
+  });
 
   onMount(() => {
     currentFilter = auth.isOwner ? branch.selectedBranchId : (auth.user?.branch_id || "cabang-1");
@@ -90,11 +105,44 @@
         </p>
       </div>
 
-      <button class="btn btn-outline" onclick={loadData} disabled={isLoading}>
-        <RefreshCw size={16} class={isLoading ? 'animate-spin' : ''} />
-        Segarkan Laporan
-      </button>
+      <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-primary" onclick={() => ui.openAiDrawer()}>
+          <Sparkles size={15} /> Tanya Laporan ke AI
+        </button>
+        <button class="btn btn-outline" onclick={loadData} disabled={isLoading}>
+          <RefreshCw size={16} class={isLoading ? 'animate-spin' : ''} />
+          Segarkan Laporan
+        </button>
+      </div>
     </div>
+
+    <!-- Anti-Selisih Integrity Audit Banner -->
+    {#if auditSummary}
+      <div
+        class="card"
+        style="padding: 0.9rem 1.15rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; border-color: {auditSummary.status === 'OK' ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.45)'}; background: {auditSummary.status === 'OK' ? 'rgba(16, 185, 129, 0.08)' : 'rgba(245, 158, 11, 0.1)'};"
+      >
+        <div style="display: flex; align-items: center; gap: 0.65rem;">
+          {#if auditSummary.status === "OK"}
+            <ShieldCheck size={22} style="color: var(--success); flex-shrink: 0;" />
+            <div>
+              <strong style="color: var(--success); font-size: 0.92rem;">Audit Integritas Buku Besar: Selisih Rp 0 (Seimbang)</strong>
+              <p class="text-xs text-muted" style="margin: 0.1rem 0 0 0;">
+                Semua {auditSummary.balancedAccounts} dari {auditSummary.totalAccounts} rekening aktif cocok 100% dengan riwayat mutasi.
+              </p>
+            </div>
+          {:else}
+            <AlertTriangle size={22} style="color: #d97706; flex-shrink: 0;" />
+            <div>
+              <strong style="color: #d97706; font-size: 0.92rem;">Terdeteksi Selisih Historis: {formatRp(auditSummary.totalDiscrepancy)}</strong>
+              <p class="text-xs text-muted" style="margin: 0.1rem 0 0 0;">
+                {auditSummary.balancedAccounts} dari {auditSummary.totalAccounts} rekening cocok. Selisih berasal dari transaksi sebelum upgrade double-entry; transaksi baru dijamin selisih Rp 0.
+              </p>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
 
     <!-- Branch Selector Tabs (Khusus Owner) -->
     {#if auth.isOwner}
@@ -205,8 +253,8 @@
               <th class="text-right">Total Masuk</th>
               <th class="text-right">Total Keluar</th>
               <th class="text-right">Saldo Akhir</th>
-              <th class="text-right">Selisih</th>
-              <th class="text-right">%</th>
+              <th class="text-right">Perubahan Hari Ini</th>
+              <th class="text-right">Audit Buku</th>
             </tr>
           </thead>
           <tbody>
@@ -249,10 +297,14 @@
                   <td class="text-right font-mono {r.difference >= 0 ? 'text-success' : 'text-danger'}">
                     {r.difference >= 0 ? '+' : ''}{formatRp(r.difference)}
                   </td>
-                  <td class="text-right">
-                    <span class="badge {r.percentage >= 0 ? 'badge-success' : 'badge-danger'}">
-                      {r.percentage >= 0 ? '+' : ''}{r.percentage}%
-                    </span>
+                  <td class="text-right font-mono">
+                    {#if r.is_balanced}
+                      <span class="badge badge-success">✅ Selisih Rp 0</span>
+                    {:else}
+                      <span class="badge badge-danger" title="Saldo Buku Mutasi: {formatRp(r.ledger_balance)}">
+                        ⚠️ {r.audit_discrepancy >= 0 ? '+' : ''}{formatRp(r.audit_discrepancy)}
+                      </span>
+                    {/if}
                   </td>
                 </tr>
               {/each}

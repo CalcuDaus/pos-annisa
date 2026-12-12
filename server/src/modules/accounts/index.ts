@@ -1,4 +1,4 @@
-import { Elysia } from "elysia";
+import { Elysia, t } from "elysia";
 import {
   getDb,
   isDbConfigured,
@@ -9,6 +9,12 @@ import {
   toNullableStr,
   formatDbError,
 } from "../../config/db";
+import {
+  checkIdempotency,
+  getWibDateString,
+  isCashAccountName,
+  saveIdempotency,
+} from "../../config/accounting";
 import type { AccountRecord, BranchRecord, MutationType } from "../../types/models";
 import {
   AccountTransferSchema,
@@ -23,7 +29,7 @@ function resolveBranchName(branchId: string, branches: BranchRecord[]): string {
   return found ? found.name : "Tergabung (Semua Cabang)";
 }
 
-function mapAccountRow(row: Record<string, unknown>, branches?: BranchRecord[]): AccountRecord {
+export function mapAccountRow(row: Record<string, unknown>, branches?: BranchRecord[]): AccountRecord {
   const bId = toStr(row.branch_id, "all");
   return {
     id: toNum(row.id),
@@ -35,6 +41,352 @@ function mapAccountRow(row: Record<string, unknown>, branches?: BranchRecord[]):
     ...(branches ? { branch_name: resolveBranchName(bId, branches) } : {}),
     created_at: toStr(row.created_at),
     updated_at: toStr(row.updated_at),
+  };
+}
+
+export interface ExecuteTransferInput {
+  fromAccountId: number;
+  toAccountId: number;
+  amount: number;
+  transferFee?: number;
+  note?: string;
+  clientTxId?: string;
+}
+
+export interface ExecuteTransferResult {
+  success: boolean;
+  data?: {
+    id: number;
+    referenceNo: string;
+    amount: number;
+    transferFee: number;
+    fromAccount: { id: number; name: string; before: number; after: number };
+    toAccount: { id: number; name: string; before: number; after: number };
+    idempotentReplay?: boolean;
+  };
+  error?: { code: string; message: string };
+}
+
+export async function executeAccountTransfer(input: ExecuteTransferInput): Promise<ExecuteTransferResult> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+  const fromAccountId = Number(input.fromAccountId);
+  const toAccountId = Number(input.toAccountId);
+  const amount = Math.round(Number(input.amount));
+  const transferFee = Math.max(0, Math.round(Number(input.transferFee ?? 0)));
+  const note = (input.note || "").trim() || null;
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { success: false, error: { code: "BAD_REQUEST", message: "Nominal transfer harus lebih dari Rp 0" } };
+  }
+  if (fromAccountId === toAccountId) {
+    return {
+      success: false,
+      error: { code: "BAD_REQUEST", message: "Rekening asal dan tujuan tidak boleh sama" },
+    };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+  try {
+    const cached = await checkIdempotency<ExecuteTransferResult>(tx, input.clientTxId);
+    if (cached && cached.success && cached.data) {
+      await tx.rollback();
+      return { ...cached, data: { ...cached.data, idempotentReplay: true } };
+    }
+
+    const [senderRes, receiverRes] = await Promise.all([
+      tx.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [fromAccountId] }),
+      tx.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [toAccountId] }),
+    ]);
+
+    if (!senderRes.rows[0]) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Rekening pengirim tidak ditemukan" } };
+    }
+    if (!receiverRes.rows[0]) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Rekening tujuan tidak ditemukan" } };
+    }
+
+    const sender = mapAccountRow(senderRes.rows[0] as Record<string, unknown>);
+    const receiver = mapAccountRow(receiverRes.rows[0] as Record<string, unknown>);
+    const totalDeducted = amount + transferFee;
+
+    if (sender.balance < totalDeducted) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "INSUFFICIENT_FUNDS",
+          message: `Saldo ${sender.account_name} tidak mencukupi (tersedia Rp ${sender.balance.toLocaleString("id-ID")}, butuh Rp ${totalDeducted.toLocaleString("id-ID")})`,
+        },
+      };
+    }
+
+    const refNo = `TF-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const now = new Date().toISOString();
+    const wibToday = getWibDateString();
+
+    const transferInsert = await tx.execute({
+      sql: `INSERT INTO account_transfers
+            (reference_no, from_account_id, to_account_id, amount, transfer_fee, total_deducted, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [refNo, fromAccountId, toAccountId, amount, transferFee, totalDeducted, note, now],
+    });
+    const transferId = Number(transferInsert.lastInsertRowid);
+
+    const newSenderBalance = sender.balance - totalDeducted;
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [newSenderBalance, now, fromAccountId],
+    });
+    await tx.execute({
+      sql: `INSERT INTO account_mutations
+            (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+            VALUES (?, 'out', ?, ?, 'transfer', ?, ?, ?)`,
+      args: [
+        fromAccountId,
+        totalDeducted,
+        newSenderBalance,
+        transferId,
+        `Transfer Keluar ke ${receiver.account_name} (${refNo})${note ? ` - ${note}` : ""}`,
+        now,
+      ],
+    });
+
+    const newReceiverBalance = receiver.balance + amount;
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [newReceiverBalance, now, toAccountId],
+    });
+    await tx.execute({
+      sql: `INSERT INTO account_mutations
+            (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+            VALUES (?, 'in', ?, ?, 'transfer', ?, ?, ?)`,
+      args: [
+        toAccountId,
+        amount,
+        newReceiverBalance,
+        transferId,
+        `Transfer Masuk dari ${sender.account_name} (${refNo})${note ? ` - ${note}` : ""}`,
+        now,
+      ],
+    });
+
+    if (transferFee > 0) {
+      await tx.execute({
+        sql: "INSERT INTO expenses (date, amount, category, description, account_id, branch_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        args: [
+          wibToday,
+          transferFee,
+          "Biaya Transfer Antar Bank",
+          `Biaya admin transfer ${refNo} (${sender.account_name} -> ${receiver.account_name})`,
+          fromAccountId,
+          sender.branch_id,
+          now,
+        ],
+      });
+    }
+
+    const result: ExecuteTransferResult = {
+      success: true,
+      data: {
+        id: transferId,
+        referenceNo: refNo,
+        amount,
+        transferFee,
+        fromAccount: { id: sender.id, name: sender.account_name, before: sender.balance, after: newSenderBalance },
+        toAccount: { id: receiver.id, name: receiver.account_name, before: receiver.balance, after: newReceiverBalance },
+      },
+    };
+
+    await saveIdempotency(tx, input.clientTxId, result);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
+export interface ExecuteCashInInput {
+  accountId: number;
+  amount: number;
+  mode: "income" | "capital";
+  description?: string;
+  clientTxId?: string;
+}
+
+export interface ExecuteCashInResult {
+  success: boolean;
+  data?: {
+    mutationId: number;
+    incomeId?: number;
+    mode: "income" | "capital";
+    amount: number;
+    account: { id: number; name: string; before: number; after: number };
+    idempotentReplay?: boolean;
+  };
+  error?: { code: string; message: string };
+}
+
+export async function executeCashInTransaction(input: ExecuteCashInInput): Promise<ExecuteCashInResult> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+
+  const accountId = Number(input.accountId);
+  const amount = Math.round(Number(input.amount));
+  const mode = input.mode === "capital" ? "capital" : "income";
+  const description = (input.description || "").trim();
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { success: false, error: { code: "VALIDATION_ERROR", message: "Nominal harus lebih dari Rp 0" } };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+  try {
+    const cached = await checkIdempotency<ExecuteCashInResult>(tx, input.clientTxId);
+    if (cached && cached.success && cached.data) {
+      await tx.rollback();
+      return { ...cached, data: { ...cached.data, idempotentReplay: true } };
+    }
+
+    const accRes = await tx.execute({
+      sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
+      args: [accountId],
+    });
+    if (!accRes.rows[0]) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Rekening tujuan tidak ditemukan" } };
+    }
+
+    const acc = mapAccountRow(accRes.rows[0] as Record<string, unknown>);
+    const nextBalance = acc.balance + amount;
+    const now = new Date().toISOString();
+    const wibToday = getWibDateString();
+
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [nextBalance, now, accountId],
+    });
+
+    const refType = mode === "capital" ? "capital_in" : "other_income";
+    const noteText =
+      description ||
+      (mode === "capital" ? `Tambah Modal / Top-up Saldo (${acc.account_name})` : `Pemasukan Lainnya (${acc.account_name})`);
+
+    const mutInsert = await tx.execute({
+      sql: `INSERT INTO account_mutations
+            (account_id, mutation_type, amount, balance_after, reference_type, note, created_at)
+            VALUES (?, 'in', ?, ?, ?, ?, ?)`,
+      args: [accountId, amount, nextBalance, refType, noteText, now],
+    });
+    const mutationId = Number(mutInsert.lastInsertRowid);
+
+    let incomeId: number | undefined;
+    if (mode === "income") {
+      const incInsert = await tx.execute({
+        sql: "INSERT INTO incomes (date, amount, source_type, source_id, description, created_at) VALUES (?, ?, 'other_income', ?, ?, ?)",
+        args: [wibToday, amount, mutationId, noteText, now],
+      });
+      incomeId = Number(incInsert.lastInsertRowid);
+    }
+
+    const result: ExecuteCashInResult = {
+      success: true,
+      data: {
+        mutationId,
+        incomeId,
+        mode,
+        amount,
+        account: { id: acc.id, name: acc.account_name, before: acc.balance, after: nextBalance },
+      },
+    };
+
+    await saveIdempotency(tx, input.clientTxId, result);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
+export async function ensureCashAccountForBranch(branchId = "all"): Promise<{
+  account: AccountRecord;
+  created: boolean;
+  reactivated: boolean;
+}> {
+  const db = await getDb();
+  const [accRes, branches] = await Promise.all([
+    db.execute("SELECT * FROM accounts ORDER BY id ASC"),
+    getBranches(),
+  ]);
+  const allAccounts = accRes.rows.map((r) => mapAccountRow(r as Record<string, unknown>, branches));
+
+  // 1. Prefer an active cash account matching branchId (or 'all')
+  const activeMatch =
+    allAccounts.find(
+      (a) =>
+        a.is_active &&
+        isCashAccountName(a.account_name) &&
+        (branchId === "all" || a.branch_id === branchId || a.branch_id === "all")
+    ) || allAccounts.find((a) => a.is_active && isCashAccountName(a.account_name));
+
+  if (activeMatch) {
+    return { account: activeMatch, created: false, reactivated: false };
+  }
+
+  // 2. Reactivate an existing inactive cash account matching branchId if present
+  const inactiveMatch =
+    allAccounts.find(
+      (a) =>
+        !a.is_active &&
+        isCashAccountName(a.account_name) &&
+        (branchId === "all" || a.branch_id === branchId || a.branch_id === "all")
+    );
+
+  if (inactiveMatch) {
+    const now = new Date().toISOString();
+    await db.execute({
+      sql: "UPDATE accounts SET is_active = 1, updated_at = ? WHERE id = ?",
+      args: [now, inactiveMatch.id],
+    });
+    return {
+      account: { ...inactiveMatch, is_active: true, updated_at: now },
+      created: false,
+      reactivated: true,
+    };
+  }
+
+  // 3. Create a fresh active Kas Tunai account for the branch
+  const targetBranch = branches.find((b) => b.id === branchId);
+  const accName = targetBranch ? `Kas Tunai - ${targetBranch.name}` : "Kas Tunai (Laci Utama)";
+  const now = new Date().toISOString();
+  const insertRes = await db.execute({
+    sql: `INSERT INTO accounts (account_name, balance, image_url, is_active, branch_id, created_at, updated_at)
+          VALUES (?, 0, NULL, 1, ?, ?, ?)`,
+    args: [accName, targetBranch ? targetBranch.id : "all", now, now],
+  });
+  const newId = Number(insertRes.lastInsertRowid);
+  return {
+    account: {
+      id: newId,
+      account_name: accName,
+      balance: 0,
+      image_url: null,
+      is_active: true,
+      branch_id: targetBranch ? targetBranch.id : "all",
+      branch_name: targetBranch ? targetBranch.name : "Tergabung (Semua Cabang)",
+      created_at: now,
+      updated_at: now,
+    },
+    created: true,
+    reactivated: false,
   };
 }
 
@@ -99,9 +451,9 @@ const createAccountHandler = async ({
       if (balance > 0) {
         await tx.execute({
           sql: `INSERT INTO account_mutations
-                (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                VALUES (?, 'in', ?, ?, 'initial', ?, ?)`,
-          args: [newId, balance, balance, newId, `Saldo Awal Pendaftaran Rekening: ${accountName}`],
+                (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+                VALUES (?, 'in', ?, ?, 'initial', ?, ?, ?)`,
+          args: [newId, balance, balance, newId, `Saldo Awal Pendaftaran Rekening: ${accountName}`, now],
         });
       }
 
@@ -133,6 +485,44 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
   .get("/index", getAccountsHandler)
   .post("/", createAccountHandler, { body: AccountCreateSchema })
   .post("/index", createAccountHandler, { body: AccountCreateSchema })
+  .post(
+    "/ensure-cash",
+    async ({ body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+        }
+        const res = await ensureCashAccountForBranch(body?.branchId || "all");
+        return { success: true, data: res };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Optional(t.Object({ branchId: t.Optional(t.String()) })),
+    }
+  )
+  .post(
+    "/cash-in",
+    async ({ body }) => {
+      return executeCashInTransaction({
+        accountId: Number(body.accountId),
+        amount: Number(body.amount),
+        mode: body.mode,
+        description: body.description,
+        clientTxId: body.clientTxId,
+      });
+    },
+    {
+      body: t.Object({
+        accountId: t.Numeric(),
+        amount: t.Numeric(),
+        mode: t.Union([t.Literal("income"), t.Literal("capital")]),
+        description: t.Optional(t.String()),
+        clientTxId: t.Optional(t.String()),
+      }),
+    }
+  )
   .get("/mutations", async ({ query }) => {
     try {
       if (!isDbConfigured()) return { success: false, data: [] };
@@ -349,118 +739,14 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
   .post(
     "/transfer",
     async ({ body }) => {
-      try {
-        if (!isDbConfigured()) {
-          return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
-        }
-        const fromAccountId = Number(body.fromAccountId);
-        const toAccountId = Number(body.toAccountId);
-        const amount = Number(body.amount);
-        const transferFee = Number(body.transferFee ?? 0);
-        const note = body.note ?? null;
-
-        if (fromAccountId === toAccountId) {
-          return {
-            success: false,
-            error: { code: "BAD_REQUEST", message: "Rekening asal dan tujuan tidak boleh sama" },
-          };
-        }
-
-        const db = await getDb();
-        const tx = await db.transaction("write");
-        try {
-          const senderRes = await tx.execute({
-            sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
-            args: [fromAccountId],
-          });
-          if (!senderRes.rows[0]) {
-            await tx.rollback();
-            return { success: false, error: { code: "NOT_FOUND", message: "Rekening pengirim tidak ditemukan" } };
-          }
-
-          const sender = mapAccountRow(senderRes.rows[0] as Record<string, unknown>);
-          const totalDeducted = amount + transferFee;
-          if (sender.balance < totalDeducted) {
-            await tx.rollback();
-            return {
-              success: false,
-              error: { code: "INSUFFICIENT_FUNDS", message: `Saldo ${sender.account_name} tidak mencukupi` },
-            };
-          }
-
-          const receiverRes = await tx.execute({
-            sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
-            args: [toAccountId],
-          });
-          if (!receiverRes.rows[0]) {
-            await tx.rollback();
-            return { success: false, error: { code: "NOT_FOUND", message: "Rekening tujuan tidak ditemukan" } };
-          }
-          const receiver = mapAccountRow(receiverRes.rows[0] as Record<string, unknown>);
-
-          const refNo = `TF-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-          const now = new Date().toISOString();
-
-          const transferInsert = await tx.execute({
-            sql: `INSERT INTO account_transfers
-                  (reference_no, from_account_id, to_account_id, amount, transfer_fee, total_deducted, note)
-                  VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            args: [refNo, fromAccountId, toAccountId, amount, transferFee, totalDeducted, note],
-          });
-          const transferId = Number(transferInsert.lastInsertRowid);
-
-          const newSenderBalance = sender.balance - totalDeducted;
-          await tx.execute({
-            sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-            args: [newSenderBalance, now, fromAccountId],
-          });
-          await tx.execute({
-            sql: `INSERT INTO account_mutations
-                  (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                  VALUES (?, 'out', ?, ?, 'transfer', ?, ?)`,
-            args: [
-              fromAccountId,
-              totalDeducted,
-              newSenderBalance,
-              transferId,
-              `Transfer Keluar ke ${receiver.account_name} (${refNo})`,
-            ],
-          });
-
-          const newReceiverBalance = receiver.balance + amount;
-          await tx.execute({
-            sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-            args: [newReceiverBalance, now, toAccountId],
-          });
-          await tx.execute({
-            sql: `INSERT INTO account_mutations
-                  (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                  VALUES (?, 'in', ?, ?, 'transfer', ?, ?)`,
-            args: [
-              toAccountId,
-              amount,
-              newReceiverBalance,
-              transferId,
-              `Transfer Masuk dari ${sender.account_name} (${refNo})`,
-            ],
-          });
-
-          if (transferFee > 0) {
-            await tx.execute({
-              sql: "INSERT INTO expenses (date, amount, category, description) VALUES (?, ?, ?, ?)",
-              args: [now.split("T")[0], transferFee, "Biaya Transfer Antar Bank", `Biaya admin transfer ${refNo}`],
-            });
-          }
-
-          await tx.commit();
-          return { success: true, data: { referenceNo: refNo } };
-        } catch (err) {
-          await tx.rollback();
-          throw err;
-        }
-      } catch (err) {
-        return { success: false, error: formatDbError(err) };
-      }
+      return executeAccountTransfer({
+        fromAccountId: Number(body.fromAccountId),
+        toAccountId: Number(body.toAccountId),
+        amount: Number(body.amount),
+        transferFee: Number(body.transferFee ?? 0),
+        note: body.note,
+        clientTxId: body.clientTxId,
+      });
     },
     {
       body: AccountTransferSchema,

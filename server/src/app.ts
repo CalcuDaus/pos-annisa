@@ -15,6 +15,7 @@ import { expensesModule } from "./modules/expenses";
 import { dashboardModule } from "./modules/dashboard";
 import { authModule } from "./modules/auth";
 import { branchesModule } from "./modules/branches";
+import { aiModule } from "./modules/ai";
 import { checkDbHealth } from "./config/db";
 
 export function createApiApp() {
@@ -51,6 +52,7 @@ export function createApiApp() {
         .use(depositsModule)
         .use(expensesModule)
         .use(dashboardModule)
+        .use(aiModule)
     );
 }
 

@@ -14,11 +14,12 @@
     CheckCircle2,
     Smartphone,
     Monitor,
-    RefreshCw
+    RefreshCw,
+    Sparkles
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { alertSuccess, alertError, alertWarning } from "$lib/swal";
-  import { api } from "$lib/api";
+  import { api, API_URL, getStoredToken } from "$lib/api";
 
   let currentPassword = $state("");
   let newPassword = $state("");
@@ -27,6 +28,16 @@
   let showNewPassword = $state(false);
   let showConfirmPassword = $state(false);
   let isSubmitting = $state(false);
+
+  // AI Assistant Configuration (Owner Only)
+  let aiProvider = $state<"builtin" | "gemini" | "groq" | "openai_compatible">("builtin");
+  let aiModel = $state("pos-annisa-nlp-v2");
+  let aiBaseUrl = $state("");
+  let aiApiKeyInput = $state("");
+  let aiMaskedKey = $state("");
+  let aiHasKey = $state(false);
+  let aiAutoConfirm = $state(false);
+  let savingAi = $state(false);
 
   // PWA Install
   let deferredPrompt = $state<any>(null);
@@ -103,7 +114,81 @@
     isInstallable = false;
   }
 
+  async function loadAiSettings() {
+    if (!auth.isOwner) return;
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`${API_URL}/api/v1/ai/settings`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      const json = await res.json();
+      if (json?.success && json.data) {
+        aiProvider = json.data.provider || "builtin";
+        aiModel = json.data.model || "pos-annisa-nlp-v2";
+        aiBaseUrl = json.data.baseUrl || "";
+        aiMaskedKey = json.data.maskedApiKey || "";
+        aiHasKey = Boolean(json.data.hasApiKey);
+        aiAutoConfirm = Boolean(json.data.autoConfirm);
+      }
+    } catch (err) {
+      console.error("Gagal muat setting AI:", err);
+    }
+  }
+
+  function handleProviderPreset(nextProvider: "builtin" | "gemini" | "groq" | "openai_compatible") {
+    aiProvider = nextProvider;
+    if (nextProvider === "builtin") {
+      aiModel = "pos-annisa-nlp-v2";
+      aiBaseUrl = "";
+    } else if (nextProvider === "gemini") {
+      aiModel = "gemini-2.5-flash";
+      aiBaseUrl = "";
+    } else if (nextProvider === "groq") {
+      aiModel = "llama-3.3-70b-versatile";
+      aiBaseUrl = "https://api.groq.com/openai/v1";
+    } else {
+      aiModel = "gpt-4o-mini";
+      aiBaseUrl = "https://api.openai.com/v1";
+    }
+  }
+
+  async function handleSaveAiSettings(e: Event) {
+    e.preventDefault();
+    savingAi = true;
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`${API_URL}/api/v1/ai/settings`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          provider: aiProvider,
+          model: aiModel,
+          baseUrl: aiBaseUrl,
+          apiKey: aiApiKeyInput.trim() || undefined,
+          autoConfirm: aiAutoConfirm,
+        }),
+      });
+      const json = await res.json();
+      if (json?.success && json.data) {
+        aiMaskedKey = json.data.maskedApiKey || "";
+        aiHasKey = Boolean(json.data.hasApiKey);
+        aiApiKeyInput = "";
+        alertSuccess("Pengaturan AI Disimpan!", "Asisten AI Kasir sudah menggunakan konfigurasi terbaru.");
+      } else {
+        alertError("Gagal Simpan", json?.error?.message || "Tidak dapat menyimpan pengaturan AI.");
+      }
+    } catch (err: any) {
+      alertError("Error", err.message);
+    } finally {
+      savingAi = false;
+    }
+  }
+
   onMount(() => {
+    loadAiSettings();
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       deferredPrompt = e;
@@ -370,6 +455,75 @@
           </button>
         </form>
       </div>
+
+      {#if auth.isOwner}
+        <!-- AI Assistant Engine Settings (Owner Only) -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-header-icon">
+              <Sparkles size={20} />
+            </div>
+            <div>
+              <h2 class="card-title">Asisten AI Kasir & Laporan</h2>
+              <p class="card-subtitle">Berjalan 100% gratis built-in, atau opsional tambah API Key Gemini/Groq</p>
+            </div>
+          </div>
+
+          <form onsubmit={handleSaveAiSettings} class="password-form">
+            <div class="form-group">
+              <label for="ai-provider" class="form-label">Mesin AI</label>
+              <select
+                id="ai-provider"
+                class="select"
+                value={aiProvider}
+                onchange={(e) => handleProviderPreset((e.target as HTMLSelectElement).value as any)}
+              >
+                <option value="builtin">Built-in POS NLP Indonesia (100% Gratis, Tanpa API Key)</option>
+                <option value="gemini">Google Gemini Free Tier (Hybrid + Anti-Selisih)</option>
+                <option value="groq">Groq Llama Free Tier (Hybrid + Anti-Selisih)</option>
+                <option value="openai_compatible">OpenAI / OpenRouter / Custom Compatible</option>
+              </select>
+            </div>
+
+            {#if aiProvider !== "builtin"}
+              <div class="form-group">
+                <label for="ai-model" class="form-label">Nama Model</label>
+                <input id="ai-model" type="text" bind:value={aiModel} class="input font-mono" placeholder="gemini-2.5-flash" />
+              </div>
+
+              {#if aiProvider === "groq" || aiProvider === "openai_compatible"}
+                <div class="form-group">
+                  <label for="ai-baseurl" class="form-label">Base URL API</label>
+                  <input id="ai-baseurl" type="text" bind:value={aiBaseUrl} class="input font-mono" placeholder="https://api.groq.com/openai/v1" />
+                </div>
+              {/if}
+
+              <div class="form-group">
+                <label for="ai-apikey" class="form-label">
+                  API Key {aiHasKey ? `(Tersimpan: ${aiMaskedKey})` : "(Opsional)"}
+                </label>
+                <input
+                  id="ai-apikey"
+                  type="password"
+                  bind:value={aiApiKeyInput}
+                  class="input font-mono"
+                  placeholder={aiHasKey ? "Kosongkan jika tetap pakai key tersimpan" : "Tempel API Key di sini..."}
+                />
+              </div>
+            {/if}
+
+            <label style="display: flex; align-items: center; gap: 0.55rem; font-size: 0.82rem; color: var(--text-main); cursor: pointer;">
+              <input type="checkbox" bind:checked={aiAutoConfirm} />
+              <span>Aktifkan mode <strong>Auto-Simpan</strong> secara default (tetap ada tombol Batalkan/VOID 1-klik)</span>
+            </label>
+
+            <button type="submit" class="btn btn-primary" disabled={savingAi}>
+              <Save size={15} />
+              {savingAi ? "Menyimpan..." : "Simpan Pengaturan AI"}
+            </button>
+          </form>
+        </div>
+      {/if}
     </div>
   </div>
 </div>

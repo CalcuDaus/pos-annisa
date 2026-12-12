@@ -3,6 +3,7 @@
   import { Send, ArrowRight } from "lucide-svelte";
   import { api } from "$lib/api";
   import { alertSuccess, alertError, alertWarning } from "$lib/swal";
+  import { ui } from "$lib/stores/ui.svelte";
 
   let accounts = $state<any[]>([]);
   let fromAccountId = $state<number>(1);
@@ -51,6 +52,7 @@
       if (res.data?.success) {
         alertSuccess("Transfer Berhasil!", "Mutasi likuiditas sukses dengan Ref: " + res.data.data?.referenceNo);
         note = "";
+        ui.notifyDataChanged();
         loadAccounts();
       } else {
         alertError("Gagal Transfer", res.data?.error?.message || "Kesalahan server");

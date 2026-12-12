@@ -29,17 +29,23 @@
     AlertTriangle,
     TrendingUp,
     Ban,
-    Undo2
+    Undo2,
+    ShieldCheck,
+    PlusCircle
   } from "lucide-svelte";
-  import { api, API_URL } from "$lib/api";
+  import { api, API_URL, getStoredToken } from "$lib/api";
   import { alertSuccess, alertError, alertWarning, Swal } from "$lib/swal";
   import { branch } from "$lib/stores/branch.svelte";
   import { auth } from "$lib/stores/auth.svelte";
+  import { ui } from "$lib/stores/ui.svelte";
 
   // Form States
   let type = $state<"cash_to_digital" | "digital_to_cash">("cash_to_digital");
+  let feeSettlement = $state<"deduct_cash" | "add_digital">("deduct_cash");
   let principalAmount = $state<number>(100000);
   let selectedAccountId = $state<number>(0);
+  let selectedCashAccountId = $state<number>(0);
+  let ensuringCash = $state(false);
   let customerName = $state("");
   let customerPhone = $state("");
   let note = $state("");
@@ -148,35 +154,70 @@
     return Building2;
   }
 
-  // Active fee calculation
+  // Active fee calculation & Zero-Selisih double-entry preview
   let activeAdminFee = $derived(
     feeMode === "custom" ? Number(customFeeInput || 0) : calculatedFee,
   );
-  let totalTransaction = $derived(
-    Number(principalAmount || 0) + activeAdminFee,
-  );
 
-  // Accounts filtering
+  let settlementPreview = $derived.by(() => {
+    const p = Math.max(0, Math.round(Number(principalAmount || 0)));
+    const f = Math.max(0, Math.round(Number(activeAdminFee || 0)));
+    if (type === "cash_to_digital") {
+      return {
+        digitalDelta: -p,
+        cashDelta: p + f,
+        totalCustomerAmount: p + f,
+        netAssetDelta: f,
+        selisih: 0,
+      };
+    }
+    if (feeSettlement === "add_digital") {
+      return {
+        digitalDelta: p + f,
+        cashDelta: -p,
+        totalCustomerAmount: p + f,
+        netAssetDelta: f,
+        selisih: 0,
+      };
+    }
+    return {
+      digitalDelta: p,
+      cashDelta: -(p - f),
+      totalCustomerAmount: p,
+      netAssetDelta: f,
+      selisih: 0,
+    };
+  });
+
+  let totalTransaction = $derived(settlementPreview.totalCustomerAmount);
+
+  // Accounts filtering (strictly separated Digital vs Cash to guarantee ZERO selisih)
   let activeAccounts = $derived(accounts.filter((a) => a.is_active));
+  let digitalAccounts = $derived(
+    activeAccounts.filter((a) => !isCashAccount(a.account_name))
+  );
+  let cashAccounts = $derived(
+    activeAccounts.filter((a) => isCashAccount(a.account_name))
+  );
   let displayAccounts = $derived(
-    activeAccounts.length > 0 ? activeAccounts : accounts,
+    digitalAccounts.length > 0 ? digitalAccounts : activeAccounts.length > 0 ? activeAccounts : accounts,
   );
 
   let currentSelectedAccount = $derived(
     accounts.find((a) => a.id === selectedAccountId) || displayAccounts[0],
   );
+  let currentCashAccount = $derived(
+    accounts.find((a) => a.id === selectedCashAccountId) || cashAccounts[0] || null,
+  );
 
   // Balance sufficiency check
   let isBalanceInsufficient = $derived.by(() => {
-    if (!currentSelectedAccount) return false;
     if (type === "cash_to_digital") {
-      // Kasir mentransfer saldo digital keluar ke nasabah
-      return (
-        Number(currentSelectedAccount.balance || 0) <
-        Number(principalAmount || 0)
-      );
+      if (!currentSelectedAccount) return false;
+      return Number(currentSelectedAccount.balance || 0) < Math.abs(settlementPreview.digitalDelta);
     }
-    return false;
+    if (!currentCashAccount) return false;
+    return Number(currentCashAccount.balance || 0) < Math.abs(settlementPreview.cashDelta);
   });
 
   function isVoided(ex: any): boolean {
@@ -300,17 +341,15 @@
       ]);
       if (accRes.data?.success && Array.isArray(accRes.data.data)) {
         accounts = accRes.data.data;
-        if (
-          !selectedAccountId ||
-          !accounts.some((a) => a.id === selectedAccountId)
-        ) {
-          const defaultAcc =
-            accounts.find(
-              (a) => !isCashAccount(a.account_name) && a.is_active,
-            ) ||
-            accounts.find((a) => a.is_active) ||
-            accounts[0];
+        const activeDig = accounts.filter((a) => a.is_active && !isCashAccount(a.account_name));
+        const activeCash = accounts.filter((a) => a.is_active && isCashAccount(a.account_name));
+
+        if (!selectedAccountId || !activeDig.some((a) => a.id === selectedAccountId)) {
+          const defaultAcc = activeDig[0] || accounts.find((a) => a.is_active) || accounts[0];
           if (defaultAcc) selectedAccountId = defaultAcc.id;
+        }
+        if (!selectedCashAccountId || !activeCash.some((a) => a.id === selectedCashAccountId)) {
+          selectedCashAccountId = activeCash[0]?.id || 0;
         }
       }
       if (exRes.data?.success && exRes.data.data) {
@@ -325,8 +364,36 @@
 
   $effect(() => {
     const _ = branch.activeBranchId;
+    const _v = ui.dataVersion;
     loadData();
   });
+
+  async function handleEnsureCashDrawer() {
+    ensuringCash = true;
+    try {
+      const token = getStoredToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["authorization"] = `Bearer ${token}`;
+      const res = await fetch(`${API_URL}/api/v1/accounts/ensure-cash`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ branchId: branch.activeBranchId || "all" }),
+      });
+      const json = await res.json();
+      if (json?.success && json.data?.account) {
+        selectedCashAccountId = json.data.account.id;
+        alertSuccess("Laci Kas Tunai Aktif!", `Rekening "${json.data.account.account_name}" siap digunakan.`);
+        ui.notifyDataChanged();
+        await loadData();
+      } else {
+        alertError("Gagal", json?.error?.message || "Tidak dapat membuat laci kas tunai.");
+      }
+    } catch (err: any) {
+      alertError("Error", err.message);
+    } finally {
+      ensuringCash = false;
+    }
+  }
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
@@ -338,49 +405,27 @@
       return;
     }
 
-    if (accounts.length === 0) {
+    if (!currentSelectedAccount) {
       alertError(
-        "Belum Ada Rekening",
-        "Silakan buat rekening di menu Rekening & Kas terlebih dahulu.",
+        "Belum Ada Rekening Digital",
+        "Silakan buat rekening digital (DANA/Bank) di menu Rekening & Kas terlebih dahulu.",
+      );
+      return;
+    }
+
+    let resolvedCashAccountId = currentCashAccount?.id || 0;
+    const resolvedDigitalAccountId = currentSelectedAccount.id;
+
+    // Anti-selisih: Ensure a separate active Cash account exists (never reuse digital account!)
+    if (!resolvedCashAccountId || resolvedCashAccountId === resolvedDigitalAccountId) {
+      alertWarning(
+        "Laci Kas Tunai Belum Aktif",
+        "Klik tombol 'Aktifkan / Buat Laci Kas Tunai' terlebih dahulu agar uang tunai dan saldo digital tidak tercampur (anti-selisih)."
       );
       return;
     }
 
     isSubmitting = true;
-
-    // Resolve cash and digital accounts for the backend ledger
-    const primaryCashAcc =
-      accounts.find((a) => isCashAccount(a.account_name) && a.is_active) ||
-      accounts.find((a) => isCashAccount(a.account_name)) ||
-      accounts[0];
-
-    const primaryDigitalAcc =
-      accounts.find((a) => !isCashAccount(a.account_name) && a.is_active) ||
-      accounts.find((a) => !isCashAccount(a.account_name)) ||
-      accounts[1] ||
-      accounts[0];
-
-    let resolvedCashAccountId = primaryCashAcc.id;
-    let resolvedDigitalAccountId = primaryDigitalAcc.id;
-
-    const selectedAcc = accounts.find((a) => a.id === selectedAccountId);
-    if (selectedAcc) {
-      if (isCashAccount(selectedAcc.account_name)) {
-        resolvedCashAccountId = selectedAcc.id;
-        if (resolvedCashAccountId === resolvedDigitalAccountId) {
-          resolvedDigitalAccountId =
-            accounts.find((a) => a.id !== resolvedCashAccountId)?.id ||
-            resolvedDigitalAccountId;
-        }
-      } else {
-        resolvedDigitalAccountId = selectedAcc.id;
-        if (resolvedCashAccountId === resolvedDigitalAccountId) {
-          resolvedCashAccountId =
-            accounts.find((a) => a.id !== resolvedDigitalAccountId)?.id ||
-            resolvedCashAccountId;
-        }
-      }
-    }
 
     try {
       const res = await api.api.v1.exchanges.post({
@@ -389,9 +434,11 @@
         digitalAccountId: resolvedDigitalAccountId,
         principalAmount: Number(principalAmount),
         adminFee: activeAdminFee,
+        feeSettlement: type === "cash_to_digital" ? "add_cash" : feeSettlement,
         customerName: customerName.trim() || undefined,
         customerPhone: customerPhone.trim() || undefined,
         note,
+        clientTxId: `manual-ex-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       });
 
       if (res.data?.success) {
@@ -414,6 +461,7 @@
         customerName = "";
         customerPhone = "";
         note = "";
+        ui.notifyDataChanged();
         await loadData();
       } else {
         alertError(
@@ -567,6 +615,7 @@
       const data = await res.json();
       if (data?.success) {
         alertSuccess("Transaksi Dibatalkan (VOID)!", data.message || "Saldo dan mutasi telah dibalikkan.");
+        ui.notifyDataChanged();
         await loadData();
       } else {
         alertError("Gagal Membatalkan Transaksi", data?.error?.message || "Terjadi kesalahan sistem");
@@ -607,14 +656,24 @@
       </p>
     </div>
 
-    <button
-      type="button"
-      class="btn btn-outline"
-      onclick={loadData}
-      title="Perbarui data terbaru"
-    >
-      <RefreshCw size={15} class={loadingData ? "spinning" : ""} /> Refresh
-    </button>
+    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+      <button
+        type="button"
+        class="btn btn-primary"
+        onclick={() => ui.openAiDrawer()}
+        title="Catat transaksi lebih cepat lewat Chat AI"
+      >
+        <Sparkles size={15} /> Input via Chat AI
+      </button>
+      <button
+        type="button"
+        class="btn btn-outline"
+        onclick={loadData}
+        title="Perbarui data terbaru"
+      >
+        <RefreshCw size={15} class={loadingData ? "spinning" : ""} /> Refresh
+      </button>
+    </div>
   </div>
 
   <!-- MAIN 2-COLUMN GRID -->
@@ -766,11 +825,57 @@
             <div class="balance-warning-banner">
               <AlertTriangle size={15} />
               <span>
-                <strong>Perhatian:</strong> Saldo rekening
-                <em>{currentSelectedAccount?.account_name}</em>
-                saat ini ({formatRp(currentSelectedAccount?.balance)}) kurang
-                dari nominal transfer ({formatRp(principalAmount)}).
+                <strong>Perhatian:</strong>
+                {#if type === "cash_to_digital"}
+                  Saldo rekening <em>{currentSelectedAccount?.account_name}</em> ({formatRp(currentSelectedAccount?.balance)}) kurang dari nominal transfer ({formatRp(Math.abs(settlementPreview.digitalDelta))}).
+                {:else}
+                  Uang tunai di laci <em>{currentCashAccount?.account_name}</em> ({formatRp(currentCashAccount?.balance)}) kurang dari nominal serah tunai ({formatRp(Math.abs(settlementPreview.cashDelta))}).
+                {/if}
               </span>
+            </div>
+          {/if}
+        </div>
+
+        <!-- 2B. PILIH REKENING KAS TUNAI / LACI (ANTI-SELISIH) -->
+        <div class="form-group">
+          <div class="label-with-hint">
+            <label class="form-label">Rekening Kas Tunai / Laci Kasir (Anti-Selisih)</label>
+            <span class="text-xs text-success font-bold" style="display: inline-flex; align-items: center; gap: 0.25rem;">
+              <ShieldCheck size={12} /> Double-Entry Aktif
+            </span>
+          </div>
+
+          {#if cashAccounts.length === 0}
+            <div class="empty-account-warning" style="justify-content: space-between; flex-wrap: wrap; gap: 0.6rem;">
+              <div style="display: flex; align-items: center; gap: 0.45rem;">
+                <AlertCircle size={16} />
+                <span>Belum ada rekening <strong>Kas Tunai</strong> aktif untuk cabang ini. Wajib aktifkan agar uang cash tercatat tanpa selisih.</span>
+              </div>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                disabled={ensuringCash}
+                onclick={handleEnsureCashDrawer}
+              >
+                <PlusCircle size={14} />
+                {ensuringCash ? "Menyiapkan..." : "Aktifkan / Buat Laci Kas Tunai"}
+              </button>
+            </div>
+          {:else}
+            <select bind:value={selectedCashAccountId} class="select">
+              {#each cashAccounts as ca}
+                <option value={ca.id}>{ca.account_name} — Saldo: {formatRp(ca.balance)}</option>
+              {/each}
+            </select>
+          {/if}
+
+          {#if type === "digital_to_cash"}
+            <div style="margin-top: 0.65rem;">
+              <label class="form-label" style="font-size: 0.74rem;">Metode Pembayaran Admin Tarik Tunai</label>
+              <select bind:value={feeSettlement} class="select">
+                <option value="deduct_cash">Potong Tunai / Bayar Admin Cash (Digital +{formatRp(principalAmount || 0)}, Kas -{formatRp(Math.max(0, (principalAmount || 0) - activeAdminFee))})</option>
+                <option value="add_digital">Tambah ke Transfer Digital (Digital +{formatRp((principalAmount || 0) + activeAdminFee)}, Kas -{formatRp(principalAmount || 0)})</option>
+              </select>
             </div>
           {/if}
         </div>
@@ -952,27 +1057,36 @@
           </div>
         </div>
 
-        <!-- 6. LIVE SETTLEMENT SUMMARY BOX -->
+        <!-- 6. LIVE SETTLEMENT SUMMARY BOX (ANTI-SELISIH) -->
         <div class="live-summary-box">
           <div class="summary-account-selected-row">
-            <span class="text-xs text-muted">Rekening Terpilih:</span>
-            <strong class="font-mono text-primary" style="font-size: 0.95rem;">
-              {currentSelectedAccount?.account_name || "-"}
-            </strong>
+            <span class="text-xs text-muted">Simulasi Mutasi (Selisih Rp 0):</span>
+            <span class="badge badge-success font-mono" style="display: inline-flex; align-items: center; gap: 0.25rem;">
+              <ShieldCheck size={12} /> BALANCE COCOK
+            </span>
           </div>
 
           <div class="summary-divider"></div>
 
           <div class="summary-row">
-            <span class="text-muted">Nominal Pokok Pertukaran:</span>
-            <span class="font-mono font-bold"
-              >{formatRp(principalAmount || 0)}</span
-            >
+            <span class="text-muted">Digital ({currentSelectedAccount?.account_name || "-"}):</span>
+            <span class="font-mono font-bold {settlementPreview.digitalDelta >= 0 ? 'text-success' : 'text-danger'}">
+              {formatRp(currentSelectedAccount?.balance || 0)} → {formatRp((currentSelectedAccount?.balance || 0) + settlementPreview.digitalDelta)}
+              ({settlementPreview.digitalDelta >= 0 ? '+' : ''}{formatRp(settlementPreview.digitalDelta)})
+            </span>
+          </div>
+
+          <div class="summary-row">
+            <span class="text-muted">Laci Kas ({currentCashAccount?.account_name || "Belum aktif"}):</span>
+            <span class="font-mono font-bold {settlementPreview.cashDelta >= 0 ? 'text-success' : 'text-danger'}">
+              {formatRp(currentCashAccount?.balance || 0)} → {formatRp((currentCashAccount?.balance || 0) + settlementPreview.cashDelta)}
+              ({settlementPreview.cashDelta >= 0 ? '+' : ''}{formatRp(settlementPreview.cashDelta)})
+            </span>
           </div>
 
           <div class="summary-row">
             <div style="display: flex; align-items: center; gap: 0.35rem;">
-              <span class="text-muted">Biaya Admin (Keuntungan Jasa):</span>
+              <span class="text-muted">Untung / Biaya Admin:</span>
               <span class="admin-fee-badge font-mono">+LABA</span>
             </div>
             <span
@@ -990,25 +1104,31 @@
               <span class="total-label-lead">
                 {type === "cash_to_digital"
                   ? "Total Uang Tunai Masuk ke Laci Kasir:"
-                  : "Total Saldo Ditransfer oleh Nasabah:"}
+                  : feeSettlement === "add_digital"
+                    ? "Total Transfer Digital dari Nasabah:"
+                    : "Uang Tunai Bersih Diserahkan ke Nasabah:"}
               </span>
               <span
                 class="total-hint text-xs text-muted"
                 style="display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;"
               >
                 {#if type === "cash_to_digital"}
-                  Terima tunai fisik {formatRp(totalTransaction)}
+                  Terima tunai fisik {formatRp(settlementPreview.cashDelta)}
                   <ArrowRight size={11} style="opacity: 0.7;" /> Kirim saldo pokok
                   {formatRp(principalAmount || 0)}
-                {:else}
-                  Nasabah transfer {formatRp(totalTransaction)}
+                {:else if feeSettlement === "add_digital"}
+                  Nasabah transfer {formatRp(settlementPreview.digitalDelta)}
                   <ArrowRight size={11} style="opacity: 0.7;" /> Kasir serahkan tunai
-                  pokok {formatRp(principalAmount || 0)}
+                  penuh {formatRp(principalAmount || 0)}
+                {:else}
+                  Nasabah transfer {formatRp(principalAmount || 0)}
+                  <ArrowRight size={11} style="opacity: 0.7;" /> Kasir serahkan bersih
+                  {formatRp(Math.abs(settlementPreview.cashDelta))} (admin {formatRp(activeAdminFee)})
                 {/if}
               </span>
             </div>
             <span class="font-mono total-amount-val text-primary"
-              >{formatRp(totalTransaction)}</span
+              >{formatRp(type === "digital_to_cash" && feeSettlement === "deduct_cash" ? Math.abs(settlementPreview.cashDelta) : totalTransaction)}</span
             >
           </div>
         </div>

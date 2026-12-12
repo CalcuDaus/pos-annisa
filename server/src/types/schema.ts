@@ -33,9 +33,13 @@ export const ExchangeRequestSchema = t.Object({
   digitalAccountId: t.Numeric(),
   principalAmount: t.Numeric(),
   adminFee: t.Optional(t.Numeric()),
+  feeSettlement: t.Optional(
+    t.Union([t.Literal("add_cash"), t.Literal("deduct_cash"), t.Literal("add_digital")])
+  ),
   customerName: t.Optional(t.String()),
   customerPhone: t.Optional(t.String()),
   note: t.Optional(t.String()),
+  clientTxId: t.Optional(t.String()),
 });
 
 export const AccountTransferSchema = t.Object({
@@ -44,6 +48,7 @@ export const AccountTransferSchema = t.Object({
   amount: t.Numeric(),
   transferFee: t.Optional(t.Numeric()),
   note: t.Optional(t.String()),
+  clientTxId: t.Optional(t.String()),
 });
 
 export const SalesMoneySchema = t.Object({

@@ -5,6 +5,8 @@
   import "$lib/styles/app.css";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import Navbar from "$lib/components/Navbar.svelte";
+  import AiChatPanel from "$lib/components/AiChatPanel.svelte";
+  import { Sparkles } from "lucide-svelte";
   import { theme } from "$lib/stores/theme.svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
@@ -12,6 +14,7 @@
 
   let { children } = $props();
   let isLoginPage = $derived(page.url.pathname === "/login");
+  let isAiPage = $derived(page.url.pathname === "/ai-assistant");
 
   onMount(async () => {
     theme.init();
@@ -33,10 +36,24 @@
   $effect(() => {
     const _ = page.url.pathname;
     ui.closeSidebar();
+    if (page.url.pathname === "/ai-assistant") {
+      ui.closeAiDrawer();
+    }
   });
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      ui.closeSidebar();
+      ui.closeAiDrawer();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !isLoginPage && !isAiPage) {
+      e.preventDefault();
+      ui.toggleAiDrawer();
+    }
+  }
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape') ui.closeSidebar(); }} />
+<svelte:window onkeydown={handleGlobalKeydown} />
 
 {#if isLoginPage}
   {@render children()}
@@ -72,6 +89,30 @@
         {@render children()}
       </main>
     </div>
+
+    <!-- FLOATING AI CHAT LAUNCHER & SLIDE-OVER DRAWER (Available on every page!) -->
+    {#if !isAiPage}
+      {#if !ui.isAiDrawerOpen}
+        <button
+          type="button"
+          class="ai-fab-btn"
+          onclick={() => ui.openAiDrawer()}
+          title="Buka Chat AI Kasir & Laporan (Ctrl+K)"
+        >
+          <Sparkles size={19} />
+          <span>Chat AI</span>
+        </button>
+      {/if}
+
+      {#if ui.isAiDrawerOpen}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="ai-drawer-backdrop" onclick={() => ui.closeAiDrawer()}></div>
+        <div class="ai-drawer-panel" role="dialog" aria-label="Asisten AI Kasir">
+          <AiChatPanel mode="drawer" onClose={() => ui.closeAiDrawer()} />
+        </div>
+      {/if}
+    {/if}
   </div>
 {/if}
 
@@ -130,5 +171,52 @@
   }
   @keyframes spin {
     to { transform: rotate(360deg); }
+  }
+
+  .ai-fab-btn {
+    position: fixed;
+    right: 1.35rem;
+    bottom: 1.35rem;
+    z-index: 950;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.72rem 1.15rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: linear-gradient(135deg, #da6556 0%, #eb895b 100%);
+    color: #fff;
+    font-size: 0.84rem;
+    font-weight: 800;
+    cursor: pointer;
+    box-shadow: 0 10px 26px rgba(218, 101, 86, 0.45);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .ai-fab-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 32px rgba(218, 101, 86, 0.55);
+  }
+
+  .ai-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1090;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(3px);
+  }
+
+  .ai-drawer-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(500px, 100vw);
+    z-index: 1100;
+    background: var(--bg-surface);
+    border-left: 1px solid var(--border-subtle);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
   }
 </style>

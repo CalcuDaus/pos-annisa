@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import { getDb, isDbConfigured, toNum, toStr, toNullableStr, formatDbError } from "../../config/db";
+import { computeAccountLedgerAudit, getWibRange, isVoidedNote } from "../../config/accounting";
 import { getBranches } from "../branches";
 
 interface SimpleAccount {
@@ -40,7 +41,7 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
   .get("/summary", async ({ query }) => {
     try {
       const branchId = query.branchId || "all";
-      const period = query.period || "30d";
+      const periodParam = (query.period || "30d") as "today" | "yesterday" | "7d" | "30d" | "month" | "all";
 
       if (!isDbConfigured()) {
         return {
@@ -51,6 +52,10 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
             inflow: 0,
             outflow: 0,
             surplus: 0,
+            todayIncome: 0,
+            todayExpense: 0,
+            todayProfit: 0,
+            totalProfit: 0,
             dailyAverage: 0,
             breakdown: {
               income: [
@@ -71,18 +76,8 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         };
       }
 
-      const now = new Date();
-      const startDate = new Date();
-      if (period === "today") {
-        startDate.setHours(0, 0, 0, 0);
-      } else if (period === "7d") {
-        startDate.setDate(now.getDate() - 7);
-        startDate.setHours(0, 0, 0, 0);
-      } else {
-        startDate.setDate(now.getDate() - 30);
-        startDate.setHours(0, 0, 0, 0);
-      }
-      const startDateIso = startDate.toISOString();
+      const range = getWibRange(periodParam);
+      const todayRange = getWibRange("today");
 
       const db = await getDb();
       const [branches, accountsRes, depositsRes, salesRes, exchangeRes, incomesRes, expensesRes] = await Promise.all([
@@ -90,20 +85,20 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         db.execute("SELECT id, account_name, balance, image_url, branch_id FROM accounts WHERE is_active = 1"),
         db.execute("SELECT amount FROM deposits"),
         db.execute({
-          sql: "SELECT total, account_id, created_at FROM sales WHERE created_at >= ?",
-          args: [startDateIso],
+          sql: "SELECT total, account_id, created_at FROM sales WHERE created_at >= ? AND created_at <= ?",
+          args: [range.startIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT principal_amount, admin_fee, created_at FROM exchange_transactions WHERE created_at >= ?",
-          args: [startDateIso],
+          sql: "SELECT principal_amount, admin_fee, digital_account_id, cash_account_id, note, created_at FROM exchange_transactions WHERE created_at >= ? AND created_at <= ?",
+          args: [range.startIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT amount, created_at, date FROM incomes WHERE created_at >= ?",
-          args: [startDateIso],
+          sql: "SELECT amount, source_type, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
+          args: [range.startIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT amount, category, created_at, date FROM expenses WHERE created_at >= ?",
-          args: [startDateIso],
+          sql: "SELECT amount, category, account_id, branch_id, created_at, date FROM expenses WHERE created_at >= ? AND created_at <= ?",
+          args: [range.startIso, range.endIso],
         }),
       ]);
 
@@ -120,62 +115,114 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         accountBranchMap.set(acc.id, acc.branch_id);
       }
 
-      const filteredAccounts =
-        branchId !== "all"
-          ? accounts.filter((a) => a.branch_id === branchId || a.branch_id === "all")
-          : accounts;
+      const matchesBranch = (accBranchId: string, targetBranch: string): boolean => {
+        if (targetBranch === "all") return true;
+        return accBranchId === targetBranch || accBranchId === "all";
+      };
 
+      const filteredAccounts = accounts.filter((a) => matchesBranch(a.branch_id, branchId));
       const totalMoney = filteredAccounts.reduce((sum, a) => sum + a.balance, 0);
       const totalDeposits = depositsRes.rows.reduce((sum, d) => sum + toNum(d.amount), 0);
 
-      let validSales = salesRes.rows.map((s) => ({
+      // Filter sales by branch
+      const allSales = salesRes.rows.map((s) => ({
         total: toNum(s.total),
         account_id: toNum(s.account_id),
+        branch_id: accountBranchMap.get(toNum(s.account_id)) || "all",
+        created_at: toStr(s.created_at),
       }));
-      if (branchId !== "all") {
-        validSales = validSales.filter((s) => {
-          const accBranch = accountBranchMap.get(s.account_id) || "all";
-          return accBranch === branchId || accBranch === "all";
+      const validSales = allSales.filter((s) => matchesBranch(s.branch_id, branchId));
+
+      // Filter active (non-voided) exchanges by branch
+      const allActiveExchanges = exchangeRes.rows
+        .filter((r) => !isVoidedNote(toNullableStr(r.note)))
+        .map((r) => {
+          const digBranch = accountBranchMap.get(toNum(r.digital_account_id)) || "all";
+          const cashBranch = accountBranchMap.get(toNum(r.cash_account_id)) || "all";
+          const resolvedBranch = digBranch !== "all" ? digBranch : cashBranch;
+          return {
+            principal: toNum(r.principal_amount),
+            fee: toNum(r.admin_fee),
+            branch_id: resolvedBranch,
+            created_at: toStr(r.created_at),
+          };
         });
-      }
+      const validExchanges = allActiveExchanges.filter((e) => matchesBranch(e.branch_id, branchId));
+
+      // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale!)
+      const allIncomes = incomesRes.rows.map((r) => ({
+        amount: toNum(r.amount),
+        source_type: toStr(r.source_type),
+        created_at: toStr(r.created_at),
+      }));
+      const retailProfitAmount = allIncomes
+        .filter((i) => i.source_type === "retail_sale")
+        .reduce((s, i) => s + i.amount, 0);
+      const otherIncomeItems = allIncomes.filter(
+        (i) => i.source_type !== "exchange_admin" && i.source_type !== "retail_sale"
+      );
+      const otherIncomeAmount = otherIncomeItems.reduce((s, i) => s + i.amount, 0);
 
       const retailSalesAmount = validSales.reduce((s, x) => s + x.total, 0);
-      const exchangeFeeAmount = exchangeRes.rows.reduce((s, x) => s + toNum(x.admin_fee), 0);
-      const exchangePrincipalAmount = exchangeRes.rows.reduce((s, x) => s + toNum(x.principal_amount), 0);
-      const otherIncomeAmount = incomesRes.rows.reduce((s, x) => s + toNum(x.amount), 0);
+      const exchangeFeeAmount = validExchanges.reduce((s, x) => s + x.fee, 0);
+      const exchangePrincipalAmount = validExchanges.reduce((s, x) => s + x.principal, 0);
 
+      // Total inflow = Retail revenue + Agency exchange admin profit + Other non-duplicate incomes (zero double-counting!)
       const totalInflow = retailSalesAmount + exchangeFeeAmount + otherIncomeAmount;
+      const totalProfit = retailProfitAmount + exchangeFeeAmount + otherIncomeAmount;
 
-      const allExpenses = expensesRes.rows.map((e) => ({
-        amount: toNum(e.amount),
-        category: toStr(e.category).toLowerCase(),
-      }));
-      const totalOutflow = allExpenses.reduce((s, x) => s + x.amount, 0);
+      // Filter expenses by branch
+      const allExpenses = expensesRes.rows.map((e) => {
+        const explicitBranch = toStr(e.branch_id, "all");
+        const accBranch = e.account_id ? accountBranchMap.get(toNum(e.account_id)) || "all" : "all";
+        return {
+          amount: toNum(e.amount),
+          category: toStr(e.category).toLowerCase(),
+          branch_id: explicitBranch !== "all" ? explicitBranch : accBranch,
+          created_at: toStr(e.created_at),
+        };
+      });
+      const validExpenses = allExpenses.filter((e) => matchesBranch(e.branch_id, branchId));
+      const totalOutflow = validExpenses.reduce((s, x) => s + x.amount, 0);
 
-      const stockExpense = allExpenses
+      const stockExpense = validExpenses
         .filter((e) => e.category.includes("stok") || e.category.includes("belanja") || e.category.includes("kulakan"))
         .reduce((s, e) => s + e.amount, 0);
 
-      const operationalExpense = allExpenses
+      const operationalExpense = validExpenses
         .filter(
           (e) =>
             e.category.includes("operasional") ||
             e.category.includes("listrik") ||
-            e.category.includes("internet")
+            e.category.includes("internet") ||
+            e.category.includes("sewa")
         )
         .reduce((s, e) => s + e.amount, 0);
 
-      const transferExpense = allExpenses
+      const transferExpense = validExpenses
         .filter((e) => e.category.includes("transfer") || e.category.includes("admin"))
         .reduce((s, e) => s + e.amount, 0);
 
-      const otherExpense = totalOutflow - (stockExpense + operationalExpense + transferExpense);
+      const otherExpense = Math.max(0, totalOutflow - (stockExpense + operationalExpense + transferExpense));
       const surplus = totalInflow - totalOutflow;
+
+      // Accurate TODAY metrics (WIB)
+      const isToday = (iso: string) => iso >= todayRange.startIso && iso <= todayRange.endIso;
+      const todaySales = validSales.filter((s) => isToday(s.created_at)).reduce((s, x) => s + x.total, 0);
+      const todayExFees = validExchanges.filter((e) => isToday(e.created_at)).reduce((s, x) => s + x.fee, 0);
+      const todayOtherInc = otherIncomeItems.filter((i) => isToday(i.created_at)).reduce((s, x) => s + x.amount, 0);
+      const todayRetailProfit = allIncomes
+        .filter((i) => i.source_type === "retail_sale" && isToday(i.created_at))
+        .reduce((s, x) => s + x.amount, 0);
+
+      const todayIncome = todaySales + todayExFees + todayOtherInc;
+      const todayProfit = todayRetailProfit + todayExFees + todayOtherInc;
+      const todayExpense = validExpenses.filter((e) => isToday(e.created_at)).reduce((s, x) => s + x.amount, 0);
 
       const incomeItems = [
         { id: "inc-1", name: "Penjualan Toko (Ritel)", amount: retailSalesAmount, iconName: "ShoppingBag", color: "#da6556" },
-        { id: "inc-2", name: "Jasa Tarik & Setor Tunai", amount: exchangePrincipalAmount, iconName: "Coins", color: "#eb895b" },
-        { id: "inc-3", name: "Fee Pertukaran Saldo", amount: exchangeFeeAmount, iconName: "ArrowLeftRight", color: "#fdb773" },
+        { id: "inc-2", name: "Volume Tukar Saldo", amount: exchangePrincipalAmount, iconName: "Coins", color: "#eb895b" },
+        { id: "inc-3", name: "Laba Fee Jasa Agen", amount: exchangeFeeAmount, iconName: "ArrowLeftRight", color: "#fdb773" },
         { id: "inc-4", name: "Pemasukan Lainnya", amount: otherIncomeAmount, iconName: "Coffee", color: "#a14646" },
       ];
       const totalIncomeVolume = incomeItems.reduce((s, i) => s + i.amount, 0);
@@ -188,7 +235,7 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         { id: "out-1", name: "Belanja Stok Produk", amount: stockExpense, iconName: "ShoppingBag", color: "#a14646" },
         { id: "out-2", name: "Operasional & Utilitas", amount: operationalExpense, iconName: "Receipt", color: "#eb895b" },
         { id: "out-3", name: "Biaya Transfer & Admin", amount: transferExpense, iconName: "ArrowLeftRight", color: "#da6556" },
-        { id: "out-4", name: "Pengeluaran Kasir Lainnya", amount: Math.max(0, otherExpense), iconName: "PiggyBank", color: "#fdb773" },
+        { id: "out-4", name: "Pengeluaran Kasir Lainnya", amount: otherExpense, iconName: "PiggyBank", color: "#fdb773" },
       ];
       const totalOutcomeVolume = outcomeItems.reduce((s, i) => s + i.amount, 0);
       const breakdownOutcome = outcomeItems.map((item) => ({
@@ -196,15 +243,26 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         pct: totalOutcomeVolume > 0 ? Math.round((item.amount / totalOutcomeVolume) * 100) : 0,
       }));
 
+      // Real per-branch metrics (zero fake ratios!)
       const branchBreakdown = branches.map((br) => {
         const brAccounts = accounts.filter((a) => a.branch_id === br.id);
         const brMoney = brAccounts.reduce((s, a) => s + a.balance, 0);
+        const brTodaySales = allSales
+          .filter((s) => s.branch_id === br.id && isToday(s.created_at))
+          .reduce((sum, x) => sum + x.total, 0);
+        const brTodayFees = allActiveExchanges
+          .filter((e) => e.branch_id === br.id && isToday(e.created_at))
+          .reduce((sum, x) => sum + x.fee, 0);
+        const brTodayExp = allExpenses
+          .filter((e) => e.branch_id === br.id && isToday(e.created_at))
+          .reduce((sum, x) => sum + x.amount, 0);
+
         return {
           branchId: br.id,
           branchName: br.name,
           totalMoney: brMoney,
-          todayIncome: Math.round(totalInflow * (br.id === "cabang-1" ? 0.65 : 0.35)),
-          todayExpense: Math.round(totalOutflow * (br.id === "cabang-1" ? 0.6 : 0.4)),
+          todayIncome: brTodaySales + brTodayFees,
+          todayExpense: brTodayExp,
         };
       });
 
@@ -216,7 +274,12 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           inflow: totalInflow,
           outflow: totalOutflow,
           surplus,
+          todayIncome,
+          todayExpense,
+          todayProfit,
+          totalProfit,
           dailyAverage: totalInflow,
+          periodLabel: range.label,
           breakdown: {
             income: breakdownIncome,
             outcome: breakdownOutcome,
@@ -233,20 +296,20 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const branchId = query.branchId || "all";
 
       if (!isDbConfigured()) {
-        return { success: true, data: [] };
+        return { success: true, data: [], auditSummary: { status: "OK", totalDiscrepancy: 0, balancedAccounts: 0, totalAccounts: 0 } };
       }
 
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
+      const todayRange = getWibRange("today");
 
       const db = await getDb();
-      const [branches, accountsRes, mutationsRes] = await Promise.all([
+      const [branches, accountsRes, mutationsRes, ledgerAuditMap] = await Promise.all([
         getBranches(),
-        db.execute("SELECT id, account_name, balance, image_url, branch_id FROM accounts WHERE is_active = 1"),
+        db.execute("SELECT id, account_name, balance, image_url, branch_id FROM accounts WHERE is_active = 1 ORDER BY id ASC"),
         db.execute({
           sql: "SELECT account_id, mutation_type, amount FROM account_mutations WHERE created_at >= ?",
-          args: [todayStart.toISOString()],
+          args: [todayRange.startIso],
         }),
+        computeAccountLedgerAudit(db),
       ]);
 
       const mutations = mutationsRes.rows.map((m) => ({
@@ -265,6 +328,11 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         const begin = current - totalIn + totalOut;
         const diff = current - begin;
         const pct = begin > 0 ? (diff / begin) * 100 : 0;
+
+        const audit = ledgerAuditMap.get(accId);
+        const ledgerBalance = audit ? audit.ledgerBalance : current;
+        const auditDiscrepancy = Math.round(current - ledgerBalance);
+        const isBalanced = Math.abs(auditDiscrepancy) < 1;
 
         const bId = toStr(acc.branch_id, "all");
         let bName = "Tergabung (Semua Cabang)";
@@ -285,6 +353,9 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           total_out: totalOut,
           difference: diff,
           percentage: Number(pct.toFixed(2)),
+          ledger_balance: ledgerBalance,
+          audit_discrepancy: auditDiscrepancy,
+          is_balanced: isBalanced,
         };
       });
 
@@ -292,7 +363,19 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         result = result.filter((r) => r.branch_id === branchId || r.branch_id === "all");
       }
 
-      return { success: true, data: result };
+      const totalDiscrepancy = result.reduce((s, r) => s + Math.abs(r.audit_discrepancy), 0);
+      const balancedAccounts = result.filter((r) => r.is_balanced).length;
+
+      return {
+        success: true,
+        data: result,
+        auditSummary: {
+          status: totalDiscrepancy === 0 ? "OK" : "WARNING",
+          totalDiscrepancy,
+          balancedAccounts,
+          totalAccounts: result.length,
+        },
+      };
     } catch (err) {
       return { success: false, error: formatDbError(err) };
     }

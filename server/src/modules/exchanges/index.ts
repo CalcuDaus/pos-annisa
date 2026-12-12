@@ -9,11 +9,27 @@ import {
   toNullableStr,
   formatDbError,
 } from "../../config/db";
+import {
+  checkIdempotency,
+  computeExchangeSettlement,
+  getWibDateString,
+  isVoidedNote,
+  saveIdempotency,
+  type FeeSettlementMode,
+} from "../../config/accounting";
 import type { AccountRecord, ExchangeTransactionRecord, ExchangeType, FeeTierRecord } from "../../types/models";
 import { ExchangeRequestSchema } from "../../types/schema";
 
 function mapExchangeRow(row: Record<string, unknown>): ExchangeTransactionRecord {
   const typeVal: ExchangeType = toStr(row.type) === "digital_to_cash" ? "digital_to_cash" : "cash_to_digital";
+  const feeSettlementRaw = toStr(row.fee_settlement, typeVal === "cash_to_digital" ? "add_cash" : "deduct_cash");
+  const feeSettlement: FeeSettlementMode =
+    feeSettlementRaw === "add_digital"
+      ? "add_digital"
+      : feeSettlementRaw === "deduct_cash"
+        ? "deduct_cash"
+        : "add_cash";
+
   const digitalAccount: AccountRecord | null = row.da_id
     ? {
         id: toNum(row.da_id),
@@ -51,6 +67,7 @@ function mapExchangeRow(row: Record<string, unknown>): ExchangeTransactionRecord
     principal_amount: toNum(row.principal_amount),
     admin_fee: toNum(row.admin_fee),
     total_received: toNum(row.total_received),
+    fee_settlement: feeSettlement,
     note: toNullableStr(row.note),
     created_at: toStr(row.created_at),
     digital_account: digitalAccount,
@@ -70,7 +87,8 @@ function mapFeeTierRow(row: Record<string, unknown>): FeeTierRecord {
   };
 }
 
-async function computeExchangeFee(amount: number): Promise<number> {
+export async function computeExchangeFee(amount: number): Promise<number> {
+  if (!amount || amount <= 0) return 0;
   const db = await getDb();
   const res = await db.execute({
     sql: `SELECT * FROM fee_tiers
@@ -81,6 +99,414 @@ async function computeExchangeFee(amount: number): Promise<number> {
   const tiers = res.rows.map((r) => mapFeeTierRow(r as Record<string, unknown>));
   const match = tiers.find((tier) => tier.max_amount === null || tier.max_amount >= amount);
   return match ? match.fee_amount : 0;
+}
+
+export interface ExecuteExchangeInput {
+  type: ExchangeType;
+  cashAccountId: number;
+  digitalAccountId: number;
+  principalAmount: number;
+  adminFee?: number;
+  feeSettlement?: FeeSettlementMode;
+  customerName?: string;
+  customerPhone?: string;
+  note?: string;
+  userId?: string | null;
+  clientTxId?: string;
+}
+
+export interface ExecuteExchangeResult {
+  success: boolean;
+  data?: {
+    id: number;
+    referenceNo: string;
+    type: ExchangeType;
+    principalAmount: number;
+    fee: number;
+    total: number;
+    feeSettlement: FeeSettlementMode;
+    cashAccount: { id: number; name: string; before: number; delta: number; after: number };
+    digitalAccount: { id: number; name: string; before: number; delta: number; after: number };
+    netAssetDelta: number;
+    isBalanced: boolean;
+    idempotentReplay?: boolean;
+  };
+  error?: { code: string; message: string };
+}
+
+export async function executeExchangeTransaction(input: ExecuteExchangeInput): Promise<ExecuteExchangeResult> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+
+  const cashAccountId = Number(input.cashAccountId);
+  const digitalAccountId = Number(input.digitalAccountId);
+  const principal = Math.round(Number(input.principalAmount));
+
+  if (!Number.isFinite(principal) || principal <= 0) {
+    return {
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Nominal transaksi harus lebih dari Rp 0" },
+    };
+  }
+
+  if (cashAccountId === digitalAccountId) {
+    return {
+      success: false,
+      error: {
+        code: "SAME_ACCOUNT",
+        message:
+          "Rekening Kas Tunai dan Rekening Digital tidak boleh sama! Pilih atau buat rekening Kas Tunai tersendiri agar saldo tidak selisih.",
+      },
+    };
+  }
+
+  let adminFee = 0;
+  if (input.adminFee !== undefined && input.adminFee !== null && !Number.isNaN(Number(input.adminFee))) {
+    adminFee = Math.max(0, Math.round(Number(input.adminFee)));
+  } else {
+    adminFee = await computeExchangeFee(principal);
+  }
+
+  const settlement = computeExchangeSettlement(input.type, principal, adminFee, input.feeSettlement);
+
+  if (input.type === "digital_to_cash" && settlement.feeSettlement === "deduct_cash" && principal <= adminFee) {
+    return {
+      success: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        message:
+          "Untuk Tarik Tunai metode potong kas, nominal pokok harus lebih besar dari biaya admin (atau pilih metode Admin Ditambah ke Transfer Digital).",
+      },
+    };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+
+  try {
+    const cached = await checkIdempotency<ExecuteExchangeResult>(tx, input.clientTxId);
+    if (cached && cached.success && cached.data) {
+      await tx.rollback();
+      return { ...cached, data: { ...cached.data, idempotentReplay: true } };
+    }
+
+    const [cashRes, digitalRes] = await Promise.all([
+      tx.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [cashAccountId] }),
+      tx.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [digitalAccountId] }),
+    ]);
+
+    const cashRow = cashRes.rows[0];
+    const digitalRow = digitalRes.rows[0];
+    if (!cashRow || !digitalRow) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Rekening kas atau digital tidak ditemukan" } };
+    }
+
+    const cashBal = toNum(cashRow.balance);
+    const digitalBal = toNum(digitalRow.balance);
+    const cashName = toStr(cashRow.account_name);
+    const digitalName = toStr(digitalRow.account_name);
+
+    const newCashBal = cashBal + settlement.cashDelta;
+    const newDigitalBal = digitalBal + settlement.digitalDelta;
+
+    if (newDigitalBal < 0) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "INSUFFICIENT_FUNDS",
+          message: `Saldo digital ${digitalName} tidak cukup! (Tersedia Rp ${digitalBal.toLocaleString("id-ID")}, butuh Rp ${Math.abs(settlement.digitalDelta).toLocaleString("id-ID")})`,
+        },
+      };
+    }
+
+    if (newCashBal < 0) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "INSUFFICIENT_FUNDS",
+          message: `Saldo laci kas ${cashName} tidak cukup! (Tersedia Rp ${cashBal.toLocaleString("id-ID")}, butuh Rp ${Math.abs(settlement.cashDelta).toLocaleString("id-ID")})`,
+        },
+      };
+    }
+
+    let finalNote = (input.note || "").trim();
+    if (input.customerName || input.customerPhone) {
+      const custInfo = [input.customerName?.trim(), input.customerPhone?.trim()].filter(Boolean).join(" - ");
+      finalNote = finalNote ? `[${custInfo}] ${finalNote}` : `[${custInfo}]`;
+    }
+
+    const refNo = `EX-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const now = new Date().toISOString();
+    const wibToday = getWibDateString();
+
+    const exInsert = await tx.execute({
+      sql: `INSERT INTO exchange_transactions
+            (reference_no, user_id, type, cash_account_id, digital_account_id, principal_amount, admin_fee, total_received, fee_settlement, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        refNo,
+        input.userId ?? null,
+        input.type,
+        cashAccountId,
+        digitalAccountId,
+        principal,
+        adminFee,
+        settlement.totalReceived,
+        settlement.feeSettlement,
+        finalNote,
+        now,
+      ],
+    });
+    const exId = Number(exInsert.lastInsertRowid);
+
+    // Update Cash Account & record mutation
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [newCashBal, now, cashAccountId],
+    });
+    if (settlement.cashDelta !== 0) {
+      await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+              VALUES (?, ?, ?, ?, 'exchange', ?, ?, ?)`,
+        args: [
+          cashAccountId,
+          settlement.cashDelta > 0 ? "in" : "out",
+          Math.abs(settlement.cashDelta),
+          newCashBal,
+          exId,
+          settlement.cashDelta > 0
+            ? `Terima Tunai Beli ${digitalName} (${refNo})${adminFee > 0 ? ` +Untung Rp ${adminFee.toLocaleString("id-ID")}` : ""}`
+            : `Penyerahan Tunai Tarik ${digitalName} (${refNo})${settlement.feeSettlement === "deduct_cash" && adminFee > 0 ? ` (Potong Admin Rp ${adminFee.toLocaleString("id-ID")})` : ""}`,
+          now,
+        ],
+      });
+    }
+
+    // Update Digital Account & record mutation
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [newDigitalBal, now, digitalAccountId],
+    });
+    if (settlement.digitalDelta !== 0) {
+      await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+              VALUES (?, ?, ?, ?, 'exchange', ?, ?, ?)`,
+        args: [
+          digitalAccountId,
+          settlement.digitalDelta > 0 ? "in" : "out",
+          Math.abs(settlement.digitalDelta),
+          newDigitalBal,
+          exId,
+          settlement.digitalDelta > 0
+            ? `Terima Saldo Digital Tarik Tunai (${refNo})`
+            : `Transfer Saldo Digital ke Pelanggan (${refNo})`,
+          now,
+        ],
+      });
+    }
+
+    // Record exact profit in incomes (WIB date)
+    if (adminFee > 0) {
+      await tx.execute({
+        sql: "INSERT INTO incomes (date, amount, source_type, source_id, description, created_at) VALUES (?, ?, 'exchange_admin', ?, ?, ?)",
+        args: [wibToday, adminFee, exId, `Laba admin ${input.type === "cash_to_digital" ? "beli saldo" : "tarik tunai"} ${digitalName} (${refNo})`, now],
+      });
+    }
+
+    const result: ExecuteExchangeResult = {
+      success: true,
+      data: {
+        id: exId,
+        referenceNo: refNo,
+        type: input.type,
+        principalAmount: principal,
+        fee: adminFee,
+        total: settlement.totalReceived,
+        feeSettlement: settlement.feeSettlement,
+        cashAccount: {
+          id: cashAccountId,
+          name: cashName,
+          before: cashBal,
+          delta: settlement.cashDelta,
+          after: newCashBal,
+        },
+        digitalAccount: {
+          id: digitalAccountId,
+          name: digitalName,
+          before: digitalBal,
+          delta: settlement.digitalDelta,
+          after: newDigitalBal,
+        },
+        netAssetDelta: settlement.netAssetDelta,
+        isBalanced: settlement.isBalanced,
+      },
+    };
+
+    await saveIdempotency(tx, input.clientTxId, result);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
+export async function voidExchangeTransaction(
+  id: number,
+  reason: string,
+  voidedBy: string
+): Promise<{ success: boolean; message?: string; data?: { id: number; reference_no: string; note: string }; error?: { code: string; message: string } }> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum terkonfigurasi" } };
+  }
+
+  const trimmedReason = (reason || "").trim();
+  if (!trimmedReason || trimmedReason.length < 3) {
+    return {
+      success: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Alasan pembatalan (VOID) wajib diisi minimal 3 karakter!",
+      },
+    };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+
+  try {
+    const exRes = await tx.execute({
+      sql: `${EXCHANGE_JOIN_SELECT} WHERE e.id = ? LIMIT 1`,
+      args: [id],
+    });
+
+    if (!exRes.rows[0]) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Transaksi tidak ditemukan" } };
+    }
+
+    const ex = mapExchangeRow(exRes.rows[0] as Record<string, unknown>);
+    if (isVoidedNote(ex.note)) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "ALREADY_VOIDED",
+          message: "Transaksi ini sudah pernah dibatalkan (VOID) sebelumnya!",
+        },
+      };
+    }
+
+    if (!ex.cash_account || !ex.digital_account) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "ACCOUNT_NOT_FOUND",
+          message: "Rekening terkait transaksi ini sudah tidak ada atau tidak valid.",
+        },
+      };
+    }
+
+    // Reverse the EXACT mutations recorded for this exchange (guaranteed penny-accurate even for legacy rows!)
+    const origMutsRes = await tx.execute({
+      sql: "SELECT account_id, mutation_type, amount FROM account_mutations WHERE reference_type = 'exchange' AND reference_id = ? ORDER BY id ASC",
+      args: [ex.id],
+    });
+
+    // Compute per-account net reversal delta
+    const reversalByAccount = new Map<number, number>();
+    if (origMutsRes.rows.length > 0 && ex.cash_account_id !== ex.digital_account_id) {
+      for (const m of origMutsRes.rows) {
+        const accId = toNum(m.account_id);
+        const amt = toNum(m.amount);
+        const isOrigIn = toStr(m.mutation_type) === "in";
+        // Reversing an 'in' subtracts; reversing an 'out' adds
+        reversalByAccount.set(accId, (reversalByAccount.get(accId) || 0) + (isOrigIn ? -amt : amt));
+      }
+    } else {
+      const settlement = computeExchangeSettlement(ex.type, ex.principal_amount, ex.admin_fee, ex.fee_settlement);
+      reversalByAccount.set(ex.cash_account_id, (reversalByAccount.get(ex.cash_account_id) || 0) - settlement.cashDelta);
+      reversalByAccount.set(
+        ex.digital_account_id,
+        (reversalByAccount.get(ex.digital_account_id) || 0) - settlement.digitalDelta
+      );
+    }
+
+    const now = new Date().toISOString();
+
+    for (const [accId, delta] of reversalByAccount.entries()) {
+      if (delta === 0) continue;
+      const accRes = await tx.execute({
+        sql: "SELECT id, account_name, balance FROM accounts WHERE id = ? LIMIT 1",
+        args: [accId],
+      });
+      const accRow = accRes.rows[0];
+      if (!accRow) continue;
+
+      const curBal = toNum(accRow.balance);
+      const nextBal = curBal + delta;
+      if (nextBal < 0) {
+        await tx.rollback();
+        return {
+          success: false,
+          error: {
+            code: "INSUFFICIENT_FUNDS",
+            message: `Saldo ${toStr(accRow.account_name)} tidak cukup untuk membatalkan transaksi ini.`,
+          },
+        };
+      }
+
+      await tx.execute({
+        sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+        args: [nextBal, now, accId],
+      });
+      await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+              VALUES (?, ?, ?, ?, 'exchange_void', ?, ?, ?)`,
+        args: [
+          accId,
+          delta > 0 ? "in" : "out",
+          Math.abs(delta),
+          nextBal,
+          ex.id,
+          `[VOID] Pembalikan Mutasi (${ex.reference_no}) - Alasan: ${trimmedReason}`,
+          now,
+        ],
+      });
+    }
+
+    await tx.execute({
+      sql: "DELETE FROM incomes WHERE source_type = 'exchange_admin' AND source_id = ?",
+      args: [ex.id],
+    });
+
+    const voidTag = `[VOID: "${trimmedReason}" oleh ${voidedBy}]`;
+    const finalNote = ex.note ? `${voidTag} ${ex.note}` : voidTag;
+
+    await tx.execute({
+      sql: "UPDATE exchange_transactions SET note = ? WHERE id = ?",
+      args: [finalNote, ex.id],
+    });
+
+    await tx.commit();
+
+    return {
+      success: true,
+      message: `Transaksi ${ex.reference_no} berhasil dibatalkan (VOID). Saldo kas, digital, dan laba telah dikembalikan persis seperti semula.`,
+      data: { id: ex.id, reference_no: ex.reference_no, note: finalNote },
+    };
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
 }
 
 const EXCHANGE_JOIN_SELECT = `
@@ -140,166 +566,18 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
   .post(
     "/",
     async ({ body }) => {
-      try {
-        if (!isDbConfigured()) {
-          return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
-        }
-
-        const {
-          type,
-          cashAccountId,
-          digitalAccountId,
-          principalAmount,
-          adminFee: customFee,
-          customerName,
-          customerPhone,
-          note,
-        } = body;
-        const principal = Number(principalAmount);
-
-        let adminFee = 0;
-        if (customFee !== undefined && customFee !== null && !Number.isNaN(Number(customFee))) {
-          adminFee = Number(customFee);
-        } else {
-          adminFee = await computeExchangeFee(principal);
-        }
-
-        const totalReceived = principal + adminFee;
-        const refNo = `EX-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-
-        const db = await getDb();
-        const tx = await db.transaction("write");
-
-        try {
-          const [cashRes, digitalRes] = await Promise.all([
-            tx.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [Number(cashAccountId)] }),
-            tx.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [Number(digitalAccountId)] }),
-          ]);
-
-          const cashRow = cashRes.rows[0];
-          const digitalRow = digitalRes.rows[0];
-          if (!cashRow || !digitalRow) {
-            await tx.rollback();
-            return { success: false, error: { code: "NOT_FOUND", message: "Rekening tidak valid" } };
-          }
-
-          const cashBal = toNum(cashRow.balance);
-          const digitalBal = toNum(digitalRow.balance);
-          const cashName = toStr(cashRow.account_name);
-          const digitalName = toStr(digitalRow.account_name);
-
-          if (type === "cash_to_digital" && digitalBal < principal) {
-            await tx.rollback();
-            return {
-              success: false,
-              error: {
-                code: "INSUFFICIENT_FUNDS",
-                message: `Saldo digital (${digitalName}) tidak cukup untuk ditransfer!`,
-              },
-            };
-          }
-          if (type === "digital_to_cash" && cashBal < principal) {
-            await tx.rollback();
-            return {
-              success: false,
-              error: {
-                code: "INSUFFICIENT_FUNDS",
-                message: `Uang tunai di laci (${cashName}) tidak cukup!`,
-              },
-            };
-          }
-
-          let finalNote = note || "";
-          if (customerName || customerPhone) {
-            const custInfo = [customerName, customerPhone].filter(Boolean).join(" - ");
-            finalNote = finalNote ? `[${custInfo}] ${finalNote}` : `[${custInfo}]`;
-          }
-
-          const now = new Date().toISOString();
-          const exInsert = await tx.execute({
-            sql: `INSERT INTO exchange_transactions
-                  (reference_no, type, cash_account_id, digital_account_id, principal_amount, admin_fee, total_received, note, created_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            args: [
-              refNo,
-              type,
-              Number(cashAccountId),
-              Number(digitalAccountId),
-              principal,
-              adminFee,
-              totalReceived,
-              finalNote,
-              now,
-            ],
-          });
-          const exId = Number(exInsert.lastInsertRowid);
-
-          if (type === "cash_to_digital") {
-            const newCashBal = cashBal + totalReceived;
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newCashBal, now, Number(cashAccountId)],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'in', ?, ?, 'exchange', ?, ?)`,
-              args: [Number(cashAccountId), totalReceived, newCashBal, exId, `Terima Tunai Exchange (${refNo})`],
-            });
-
-            const newDigitalBal = digitalBal - principal;
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newDigitalBal, now, Number(digitalAccountId)],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'out', ?, ?, 'exchange', ?, ?)`,
-              args: [Number(digitalAccountId), principal, newDigitalBal, exId, `Transfer Digital Exchange (${refNo})`],
-            });
-          } else {
-            const newDigitalBal = digitalBal + principal;
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newDigitalBal, now, Number(digitalAccountId)],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'in', ?, ?, 'exchange', ?, ?)`,
-              args: [Number(digitalAccountId), principal, newDigitalBal, exId, `Terima Saldo Digital Exchange (${refNo})`],
-            });
-
-            const newCashBal = cashBal - principal;
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newCashBal, now, Number(cashAccountId)],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'out', ?, ?, 'exchange', ?, ?)`,
-              args: [Number(cashAccountId), principal, newCashBal, exId, `Penyerahan Tunai Exchange (${refNo})`],
-            });
-          }
-
-          if (adminFee > 0) {
-            await tx.execute({
-              sql: "INSERT INTO incomes (date, amount, source_type, source_id, description) VALUES (?, ?, 'exchange_admin', ?, ?)",
-              args: [now.split("T")[0], adminFee, exId, `Laba admin tukar saldo ${refNo}`],
-            });
-          }
-
-          await tx.commit();
-          return { success: true, data: { referenceNo: refNo, fee: adminFee, total: totalReceived } };
-        } catch (err) {
-          await tx.rollback();
-          throw err;
-        }
-      } catch (err) {
-        return { success: false, error: formatDbError(err) };
-      }
+      return executeExchangeTransaction({
+        type: body.type,
+        cashAccountId: Number(body.cashAccountId),
+        digitalAccountId: Number(body.digitalAccountId),
+        principalAmount: Number(body.principalAmount),
+        adminFee: body.adminFee !== undefined ? Number(body.adminFee) : undefined,
+        feeSettlement: body.feeSettlement,
+        customerName: body.customerName,
+        customerPhone: body.customerPhone,
+        note: body.note,
+        clientTxId: body.clientTxId,
+      });
     },
     {
       body: ExchangeRequestSchema,
@@ -308,190 +586,9 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
   .post(
     "/:id/void",
     async ({ params, body, headers }) => {
-      try {
-        if (!isDbConfigured()) {
-          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum terkonfigurasi" } };
-        }
-
-        const id = Number(params.id);
-        const reason = (body.reason || "").trim();
-        const voidedBy = body.voidedBy || headers["x-user-name"] || "Kasir";
-
-        if (!reason || reason.length < 3) {
-          return {
-            success: false,
-            error: {
-              code: "VALIDATION_ERROR",
-              message: "Alasan pembatalan (VOID) wajib diisi minimal 3 karakter!",
-            },
-          };
-        }
-
-        const db = await getDb();
-        const tx = await db.transaction("write");
-
-        try {
-          const exRes = await tx.execute({
-            sql: `${EXCHANGE_JOIN_SELECT} WHERE e.id = ? LIMIT 1`,
-            args: [id],
-          });
-
-          if (!exRes.rows[0]) {
-            await tx.rollback();
-            return { success: false, error: { code: "NOT_FOUND", message: "Transaksi tidak ditemukan" } };
-          }
-
-          const ex = mapExchangeRow(exRes.rows[0] as Record<string, unknown>);
-          const noteUpper = (ex.note || "").toUpperCase();
-          if (noteUpper.includes("[VOID") || noteUpper.includes("[BATAL")) {
-            await tx.rollback();
-            return {
-              success: false,
-              error: {
-                code: "ALREADY_VOIDED",
-                message: "Transaksi ini sudah pernah dibatalkan (VOID) sebelumnya!",
-              },
-            };
-          }
-
-          if (!ex.cash_account || !ex.digital_account) {
-            await tx.rollback();
-            return {
-              success: false,
-              error: {
-                code: "ACCOUNT_NOT_FOUND",
-                message: "Rekening terkait transaksi ini sudah tidak ada atau tidak valid.",
-              },
-            };
-          }
-
-          const now = new Date().toISOString();
-          const principal = ex.principal_amount;
-          const totalReceived = ex.total_received;
-
-          if (ex.type === "cash_to_digital") {
-            const newCashBal = ex.cash_account.balance - totalReceived;
-            const newDigitalBal = ex.digital_account.balance + principal;
-            if (newCashBal < 0) {
-              await tx.rollback();
-              return {
-                success: false,
-                error: {
-                  code: "INSUFFICIENT_FUNDS",
-                  message: `Saldo laci kas (${ex.cash_account.account_name}) tidak cukup untuk membatalkan transaksi ini.`,
-                },
-              };
-            }
-
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newCashBal, now, ex.cash_account_id],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'out', ?, ?, 'exchange_void', ?, ?)`,
-              args: [
-                ex.cash_account_id,
-                totalReceived,
-                newCashBal,
-                ex.id,
-                `[VOID] Pengembalian Tunai (${ex.reference_no}) - Alasan: ${reason}`,
-              ],
-            });
-
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newDigitalBal, now, ex.digital_account_id],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'in', ?, ?, 'exchange_void', ?, ?)`,
-              args: [
-                ex.digital_account_id,
-                principal,
-                newDigitalBal,
-                ex.id,
-                `[VOID] Pengembalian Saldo Digital (${ex.reference_no}) - Alasan: ${reason}`,
-              ],
-            });
-          } else {
-            const newDigitalBal = ex.digital_account.balance - principal;
-            const newCashBal = ex.cash_account.balance + principal;
-            if (newDigitalBal < 0) {
-              await tx.rollback();
-              return {
-                success: false,
-                error: {
-                  code: "INSUFFICIENT_FUNDS",
-                  message: `Saldo digital (${ex.digital_account.account_name}) tidak cukup untuk membatalkan transaksi ini.`,
-                },
-              };
-            }
-
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newDigitalBal, now, ex.digital_account_id],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'out', ?, ?, 'exchange_void', ?, ?)`,
-              args: [
-                ex.digital_account_id,
-                principal,
-                newDigitalBal,
-                ex.id,
-                `[VOID] Pengembalian Saldo Digital (${ex.reference_no}) - Alasan: ${reason}`,
-              ],
-            });
-
-            await tx.execute({
-              sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
-              args: [newCashBal, now, ex.cash_account_id],
-            });
-            await tx.execute({
-              sql: `INSERT INTO account_mutations
-                    (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
-                    VALUES (?, 'in', ?, ?, 'exchange_void', ?, ?)`,
-              args: [
-                ex.cash_account_id,
-                principal,
-                newCashBal,
-                ex.id,
-                `[VOID] Pengembalian Uang Tunai ke Laci (${ex.reference_no}) - Alasan: ${reason}`,
-              ],
-            });
-          }
-
-          await tx.execute({
-            sql: "DELETE FROM incomes WHERE source_type = 'exchange_admin' AND source_id = ?",
-            args: [ex.id],
-          });
-
-          const voidTag = `[VOID: "${reason}" oleh ${voidedBy}]`;
-          const finalNote = ex.note ? `${voidTag} ${ex.note}` : voidTag;
-
-          await tx.execute({
-            sql: "UPDATE exchange_transactions SET note = ? WHERE id = ?",
-            args: [finalNote, ex.id],
-          });
-
-          await tx.commit();
-
-          return {
-            success: true,
-            message: `Transaksi ${ex.reference_no} berhasil dibatalkan (VOID). Saldo kas dan digital telah dikembalikan ke kondisi semula.`,
-            data: { id: ex.id, reference_no: ex.reference_no, note: finalNote },
-          };
-        } catch (err) {
-          await tx.rollback();
-          throw err;
-        }
-      } catch (err) {
-        return { success: false, error: formatDbError(err) };
-      }
+      const id = Number(params.id);
+      const voidedBy = body.voidedBy || headers["x-user-name"] || "Kasir";
+      return voidExchangeTransaction(id, body.reason, voidedBy);
     },
     {
       body: t.Object({

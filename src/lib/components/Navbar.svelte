@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu } from "lucide-svelte";
+  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu, Sparkles } from "lucide-svelte";
   import { api } from "$lib/api";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import { auth } from "$lib/stores/auth.svelte";
@@ -28,8 +28,9 @@
   }
 
   $effect(() => {
-    // Re-fetch balance when activeBranchId changes
+    // Re-fetch balance immediately when activeBranchId changes OR when any AI/manual transaction mutates data
     const _ = branch.activeBranchId;
+    const _v = ui.dataVersion;
     loadBalance();
   });
 
@@ -97,6 +98,17 @@
 
   <!-- Right: Metrics & User Profile & Actions -->
   <div class="navbar-right">
+    <!-- Quick AI Chat Button -->
+    <button
+      type="button"
+      class="ai-nav-btn"
+      onclick={() => ui.toggleAiDrawer()}
+      title="Buka Chat AI Kasir & Laporan (Ctrl+K)"
+    >
+      <Sparkles size={15} />
+      <span class="ai-nav-text">Chat AI</span>
+    </button>
+
     <!-- Live Total Money Display -->
     <div class="balance-card">
       <Wallet size={16} style="color: var(--palette-coral);" />
@@ -245,6 +257,28 @@
     color: var(--palette-coral);
   }
 
+  .ai-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.46rem 0.85rem;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(218, 101, 86, 0.35);
+    background: linear-gradient(135deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.14));
+    color: var(--palette-coral);
+    font-size: 0.8rem;
+    font-weight: 800;
+    cursor: pointer;
+    box-shadow: var(--shadow-raised);
+    transition: all 0.2s ease;
+  }
+
+  .ai-nav-btn:hover {
+    background: linear-gradient(135deg, #da6556, #eb895b);
+    color: #fff;
+    transform: translateY(-1px);
+  }
+
   .user-pill {
     display: flex;
     align-items: center;
@@ -375,7 +409,7 @@
   }
 
   @media (max-width: 768px) {
-    .logout-text, .balance-kicker, .user-fullname {
+    .logout-text, .balance-kicker, .user-fullname, .ai-nav-text {
       display: none;
     }
     .balance-card {
