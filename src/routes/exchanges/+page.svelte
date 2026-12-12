@@ -1601,28 +1601,31 @@
 
   .exchange-main-grid {
     display: grid;
-    grid-template-columns: 60% 40%;
-    gap: 1.5rem;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    gap: 1.35rem;
     align-items: start;
+    width: 100%;
   }
 
   @media (max-width: 1080px) {
     .exchange-main-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
   .form-panel-card {
-    padding: 1.5rem;
+    padding: 1.25rem;
     border-radius: 20px;
+    min-width: 0;
   }
 
   .history-panel-card {
-    padding: 1.5rem;
+    padding: 1.25rem;
     border-radius: 20px;
     display: flex;
     flex-direction: column;
-    min-height: 540px;
+    min-height: 460px;
+    min-width: 0;
     justify-content: space-between;
   }
 
@@ -1664,13 +1667,13 @@
   /* --- 1. TABS --- */
   .exchange-type-selector {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.75rem;
   }
 
   @media (max-width: 580px) {
     .exchange-type-selector {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -1753,7 +1756,7 @@
 
   .account-card-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 165px), 1fr));
     gap: 0.65rem;
   }
 

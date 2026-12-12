@@ -219,7 +219,15 @@
     gap: 1.15rem;
     align-items: start;
     max-width: 1380px;
+    width: 100%;
     margin: 0 auto;
+  }
+
+  .ai-main-col,
+  .ai-side-col {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
   }
 
   .ai-side-col {
@@ -416,9 +424,10 @@
     to { transform: rotate(360deg); }
   }
 
-  @media (max-width: 1080px) {
+  @media (max-width: 1080px), (max-height: 520px) {
     .ai-workspace-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.85rem;
     }
   }
 </style>

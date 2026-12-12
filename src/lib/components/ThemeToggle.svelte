@@ -200,4 +200,39 @@
     opacity: 1;
     transform: scale(1);
   }
+
+  /* Compact circular icon button on tablets & mobile (prevents Navbar crowding/overlap) */
+  @media (max-width: 960px), (max-height: 520px) {
+    .neumorphic-toggle {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      justify-content: center;
+      background: var(--bg-surface) !important;
+      border: 1px solid var(--border-subtle);
+      box-shadow: var(--shadow-raised) !important;
+    }
+
+    .toggle-text {
+      display: none;
+    }
+
+    .toggle-thumb {
+      position: static;
+      width: 28px;
+      height: 28px;
+      transform: none !important;
+      background: transparent !important;
+      box-shadow: none !important;
+    }
+
+    .neumorphic-toggle:active .toggle-thumb {
+      width: 28px;
+    }
+
+    .thumb-icon {
+      width: 18px;
+      height: 18px;
+    }
+  }
 </style>

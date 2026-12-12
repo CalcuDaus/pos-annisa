@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { page } from "$app/state";
   import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu, Sparkles } from "lucide-svelte";
   import { api } from "$lib/api";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
@@ -8,6 +9,7 @@
   import { ui } from "$lib/stores/ui.svelte";
 
   let totalBalance = $state("Memuat...");
+  let isAiPage = $derived(page.url.pathname === "/ai-assistant");
 
   async function loadBalance() {
     try {
@@ -98,21 +100,24 @@
 
   <!-- Right: Metrics & User Profile & Actions -->
   <div class="navbar-right">
-    <!-- Quick AI Chat Button -->
-    <button
-      type="button"
-      class="ai-nav-btn"
-      onclick={() => ui.toggleAiDrawer()}
-      title="Buka Chat AI Kasir & Laporan (Ctrl+K)"
-    >
-      <Sparkles size={15} />
-      <span class="ai-nav-text">Chat AI</span>
-    </button>
+    <!-- Quick AI Chat Button (hidden when already on /ai-assistant) -->
+    {#if !isAiPage}
+      <button
+        type="button"
+        class="ai-nav-btn"
+        onclick={() => ui.toggleAiDrawer()}
+        title="Buka Chat AI Kasir & Laporan (Ctrl+K)"
+        aria-label="Buka Chat AI"
+      >
+        <Sparkles size={15} />
+        <span class="ai-nav-text">Chat AI</span>
+      </button>
+    {/if}
 
     <!-- Live Total Money Display -->
     <div class="balance-card">
-      <Wallet size={16} style="color: var(--palette-coral);" />
-      <div>
+      <Wallet size={15} class="balance-icon" style="color: var(--palette-coral); flex-shrink: 0;" />
+      <div class="balance-text-wrap">
         <span class="balance-kicker">TOTAL KAS ({branch.activeBranchId === 'all' ? 'SEMUA' : branch.activeBranchName.split(' ')[0]}):</span>
         <strong class="balance-amount">{totalBalance}</strong>
       </div>
@@ -168,13 +173,16 @@
   .branch-card-control, .branch-card-locked {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    gap: 0.5rem;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
-    padding: 0.35rem 0.75rem;
+    padding: 0.3rem 0.65rem;
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-raised);
     transition: all 0.2s ease;
+    min-width: 0;
+    max-width: 245px;
+    flex: 0 1 auto;
   }
 
   .branch-card-control:hover {
@@ -182,8 +190,8 @@
   }
 
   .branch-icon-box {
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     border-radius: var(--radius-sm);
     background: linear-gradient(135deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.15));
     color: var(--palette-coral);
@@ -197,26 +205,37 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1;
+    overflow: hidden;
   }
 
   .branch-kicker {
-    font-size: 0.62rem;
+    font-size: 0.6rem;
     font-weight: 800;
     color: var(--text-muted);
     letter-spacing: 0.05em;
     line-height: 1.1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .branch-dropdown {
     background: transparent;
     border: none;
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     font-weight: 700;
     color: var(--text-main);
     cursor: pointer;
     outline: none;
-    padding: 0.15rem 0;
+    padding: 0.1rem 0;
     font-family: inherit;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
   }
 
   .branch-dropdown option {
@@ -225,52 +244,66 @@
   }
 
   .branch-name-text {
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     font-weight: 700;
     color: var(--text-main);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .balance-card {
     display: flex;
     align-items: center;
-    gap: 0.65rem;
+    gap: 0.5rem;
     background: linear-gradient(135deg, rgba(218, 101, 86, 0.12), rgba(235, 137, 91, 0.08));
     border: 1px solid rgba(218, 101, 86, 0.3);
-    padding: 0.45rem 0.95rem;
+    padding: 0.38rem 0.78rem;
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-raised);
+    flex-shrink: 0;
+  }
+
+  .balance-text-wrap {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
   }
 
   .balance-kicker {
-    font-size: 0.65rem;
+    font-size: 0.6rem;
     color: var(--text-muted);
     display: block;
     line-height: 1;
     font-weight: 700;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
   }
 
   .balance-amount {
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     font-family: var(--font-mono);
     color: var(--palette-coral);
+    white-space: nowrap;
   }
 
   .ai-nav-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 0.4rem;
-    padding: 0.46rem 0.85rem;
+    padding: 0.44rem 0.8rem;
     border-radius: var(--radius-md);
     border: 1px solid rgba(218, 101, 86, 0.35);
     background: linear-gradient(135deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.14));
     color: var(--palette-coral);
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     font-weight: 800;
     cursor: pointer;
     box-shadow: var(--shadow-raised);
     transition: all 0.2s ease;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .ai-nav-btn:hover {
@@ -370,14 +403,17 @@
   .navbar-left {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.55rem;
     min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
   }
 
   .navbar-right {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.5rem;
+    flex-shrink: 0;
   }
 
   .sidebar-toggle-btn {
@@ -406,42 +442,128 @@
     .sidebar-toggle-btn {
       display: flex;
     }
-  }
 
-  @media (max-width: 768px) {
-    .logout-text, .balance-kicker, .user-fullname, .ai-nav-text {
-      display: none;
-    }
-    .balance-card {
-      padding: 0.35rem 0.65rem;
-    }
-    .balance-amount {
-      font-size: 0.85rem;
-    }
     .branch-card-control, .branch-card-locked {
-      padding: 0.25rem 0.5rem;
+      max-width: 215px;
     }
   }
 
-  @media (max-width: 580px) {
-    .branch-kicker {
+  /* Tablet & Landscape Phones (e.g. Pixel 6 Pro 892x412) */
+  @media (max-width: 960px), (max-height: 520px) {
+    .branch-kicker, .balance-kicker, .logout-text {
       display: none;
     }
+
+    .branch-card-control, .branch-card-locked {
+      max-width: 190px;
+      padding: 0.26rem 0.55rem;
+      gap: 0.4rem;
+    }
+
     .branch-icon-box {
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
     }
-    .branch-dropdown {
+
+    .branch-dropdown, .branch-name-text {
       font-size: 0.78rem;
     }
-    .branch-name-text {
-      font-size: 0.78rem;
+
+    .balance-card {
+      padding: 0.34rem 0.65rem;
+      gap: 0.38rem;
     }
+
+    .balance-amount {
+      font-size: 0.82rem;
+    }
+
+    .ai-nav-btn {
+      padding: 0.4rem 0.65rem;
+      font-size: 0.74rem;
+    }
+
     .user-pill {
-      padding: 0.25rem;
+      padding: 0.24rem 0.55rem 0.24rem 0.3rem;
+      gap: 0.4rem;
     }
+
+    .user-fullname {
+      font-size: 0.74rem;
+    }
+
     .logout-btn {
-      padding: 0.45rem;
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      justify-content: center;
+    }
+  }
+
+  @media (max-width: 780px) {
+    .user-info-text, .ai-nav-text {
+      display: none;
+    }
+
+    .ai-nav-btn {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+    }
+
+    .user-pill {
+      padding: 0.2rem;
+    }
+  }
+
+  /* Portrait Phones (360px - 640px, e.g. iPhone 16 Pro 402x874) */
+  @media (max-width: 640px) {
+    .navbar-left {
+      gap: 0.38rem;
+    }
+
+    .navbar-right {
+      gap: 0.35rem;
+    }
+
+    .sidebar-toggle-btn {
+      width: 34px;
+      height: 34px;
+    }
+
+    .branch-icon-box, .user-pill {
+      display: none;
+    }
+
+    .branch-card-control, .branch-card-locked {
+      flex: 1 1 auto;
+      max-width: 165px;
+      padding: 0.28rem 0.5rem;
+      height: 34px;
+    }
+
+    .branch-dropdown, .branch-name-text {
+      font-size: 0.74rem;
+    }
+
+    .balance-card {
+      height: 34px;
+      padding: 0 0.55rem;
+      gap: 0.3rem;
+    }
+
+    :global(.balance-icon) {
+      display: none;
+    }
+
+    .balance-amount {
+      font-size: 0.76rem;
+    }
+
+    .ai-nav-btn, .logout-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
     }
   }
 </style>

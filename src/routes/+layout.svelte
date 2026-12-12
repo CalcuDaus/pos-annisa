@@ -212,11 +212,22 @@
     right: 0;
     bottom: 0;
     width: min(500px, 100vw);
+    max-width: 100%;
     z-index: 1100;
     background: var(--bg-surface);
     border-left: 1px solid var(--border-subtle);
     box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
     display: flex;
     flex-direction: column;
+    overflow: hidden;
+  }
+
+  @media (max-width: 640px) {
+    .ai-fab-btn {
+      right: 0.9rem;
+      bottom: max(0.9rem, env(safe-area-inset-bottom));
+      padding: 0.62rem 0.95rem;
+      font-size: 0.78rem;
+    }
   }
 </style>
