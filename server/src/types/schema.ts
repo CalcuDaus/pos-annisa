@@ -1,6 +1,6 @@
-import { t } from "elysia";
+import { t, type TSchema } from "elysia";
 
-export const ApiResponseSchema = (dataSchema: any) =>
+export const ApiResponseSchema = <T extends TSchema>(dataSchema: T) =>
   t.Object({
     success: t.Boolean(),
     data: t.Optional(dataSchema),
@@ -23,6 +23,7 @@ export const CheckoutRequestSchema = t.Object({
   accountId: t.Numeric(),
   paymentMethod: t.Union([t.Literal("Tunai"), t.Literal("QRIS"), t.Literal("Transfer")]),
   payment: t.Numeric(),
+  branchId: t.Optional(t.String()),
   items: t.Array(CheckoutItemSchema),
 });
 

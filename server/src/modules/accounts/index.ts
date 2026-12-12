@@ -1,88 +1,131 @@
-import { Elysia, t } from "elysia";
-import { supabase, isSupabaseConfigured } from "../../config/supabase";
+import { Elysia } from "elysia";
+import {
+  getDb,
+  isDbConfigured,
+  toBool,
+  toNum,
+  toNullableNum,
+  toStr,
+  toNullableStr,
+  formatDbError,
+} from "../../config/db";
+import type { AccountRecord, BranchRecord, MutationType } from "../../types/models";
 import {
   AccountTransferSchema,
   AccountCreateSchema,
-  AccountUpdateSchema
+  AccountUpdateSchema,
 } from "../../types/schema";
-import { getAccountBranches, getBranches, saveAccountBranches } from "../branches";
+import { getBranches } from "../branches";
 
-const getAccountsHandler = async ({ query }: any) => {
-  if (!isSupabaseConfigured()) return { success: false, data: [] };
-  let queryBuilder = supabase
-    .from("accounts")
-    .select("*")
-    .order("id", { ascending: true });
+function resolveBranchName(branchId: string, branches: BranchRecord[]): string {
+  if (branchId === "all") return "Tergabung (Semua Cabang)";
+  const found = branches.find((b) => b.id === branchId);
+  return found ? found.name : "Tergabung (Semua Cabang)";
+}
 
-  if (query?.all !== "true") {
-    queryBuilder = queryBuilder.eq("is_active", true);
-  }
+function mapAccountRow(row: Record<string, unknown>, branches?: BranchRecord[]): AccountRecord {
+  const bId = toStr(row.branch_id, "all");
+  return {
+    id: toNum(row.id),
+    account_name: toStr(row.account_name),
+    balance: toNum(row.balance),
+    image_url: toNullableStr(row.image_url),
+    is_active: toBool(row.is_active),
+    branch_id: bId,
+    ...(branches ? { branch_name: resolveBranchName(bId, branches) } : {}),
+    created_at: toStr(row.created_at),
+    updated_at: toStr(row.updated_at),
+  };
+}
 
-  const { data, error } = await queryBuilder;
-  if (error) return { success: false, error: { code: error.code, message: error.message } };
+const getAccountsHandler = async ({ query }: { query: Record<string, string | undefined> }) => {
+  try {
+    if (!isDbConfigured()) return { success: false, data: [] };
 
-  const branchMap = getAccountBranches();
-  const branches = getBranches();
+    const db = await getDb();
+    const sql =
+      query.all === "true"
+        ? "SELECT * FROM accounts ORDER BY id ASC"
+        : "SELECT * FROM accounts WHERE is_active = 1 ORDER BY id ASC";
 
-  let enriched = (data || []).map((acc: any) => {
-    const bId = branchMap[String(acc.id)] || "all";
-    let bName = "Tergabung (Semua Cabang)";
-    if (bId !== "all") {
-      const bObj = branches.find((b: any) => b.id === bId);
-      if (bObj) bName = bObj.name;
+    const [res, branches] = await Promise.all([db.execute(sql), getBranches()]);
+
+    let enriched = res.rows.map((r) => mapAccountRow(r as Record<string, unknown>, branches));
+
+    if (query.branchId && query.branchId !== "all") {
+      enriched = enriched.filter((acc) => acc.branch_id === query.branchId || acc.branch_id === "all");
     }
-    return {
-      ...acc,
-      branch_id: bId,
-      branch_name: bName
-    };
-  });
 
-  if (query?.branchId && query.branchId !== "all") {
-    enriched = enriched.filter((acc: any) => acc.branch_id === query.branchId || acc.branch_id === "all");
+    return { success: true, data: enriched };
+  } catch (err) {
+    return { success: false, error: formatDbError(err) };
   }
-
-  return { success: true, data: enriched };
 };
 
-const createAccountHandler = async ({ body }: any) => {
-  if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-  const { account_name, balance = 0, image_url, is_active = true, branch_id = "all" } = body;
+const createAccountHandler = async ({
+  body,
+}: {
+  body: {
+    account_name: string;
+    balance?: number;
+    image_url?: string;
+    is_active?: boolean;
+    branch_id?: string;
+  };
+}) => {
+  try {
+    if (!isDbConfigured()) {
+      return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+    }
 
-  const { data: newAccount, error } = await supabase
-    .from("accounts")
-    .insert({
-      account_name,
-      balance: Number(balance) || 0,
-      image_url: image_url || null,
-      is_active: is_active ?? true,
-    })
-    .select()
-    .single();
+    const db = await getDb();
+    const tx = await db.transaction("write");
+    try {
+      const accountName = body.account_name.trim();
+      const balance = Number(body.balance) || 0;
+      const imageUrl = body.image_url || null;
+      const isActive = body.is_active ?? true;
+      const branchId = body.branch_id || "all";
+      const now = new Date().toISOString();
 
-  if (error) return { success: false, error: { code: error.code, message: error.message } };
+      const insertRes = await tx.execute({
+        sql: `INSERT INTO accounts (account_name, balance, image_url, is_active, branch_id, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [accountName, balance, imageUrl, isActive ? 1 : 0, branchId, now, now],
+      });
 
-  // Save branch mapping
-  if (newAccount) {
-    const map = getAccountBranches();
-    map[String(newAccount.id)] = branch_id;
-    saveAccountBranches(map);
+      const newId = Number(insertRes.lastInsertRowid);
+
+      if (balance > 0) {
+        await tx.execute({
+          sql: `INSERT INTO account_mutations
+                (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
+                VALUES (?, 'in', ?, ?, 'initial', ?, ?)`,
+          args: [newId, balance, balance, newId, `Saldo Awal Pendaftaran Rekening: ${accountName}`],
+        });
+      }
+
+      await tx.commit();
+
+      const newAccount: AccountRecord = {
+        id: newId,
+        account_name: accountName,
+        balance,
+        image_url: imageUrl,
+        is_active: isActive,
+        branch_id: branchId,
+        created_at: now,
+        updated_at: now,
+      };
+
+      return { success: true, data: newAccount };
+    } catch (err) {
+      await tx.rollback();
+      throw err;
+    }
+  } catch (err) {
+    return { success: false, error: formatDbError(err) };
   }
-
-  // Record initial balance mutation if balance > 0
-  if (Number(balance) > 0) {
-    await supabase.from("account_mutations").insert({
-      account_id: newAccount.id,
-      mutation_type: "in",
-      amount: Number(balance),
-      balance_after: Number(balance),
-      reference_type: "initial",
-      reference_id: newAccount.id,
-      note: `Saldo Awal Pendaftaran Rekening: ${account_name}`,
-    });
-  }
-
-  return { success: true, data: newAccount };
 };
 
 export const accountsModule = new Elysia({ prefix: "/accounts" })
@@ -90,233 +133,336 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
   .get("/index", getAccountsHandler)
   .post("/", createAccountHandler, { body: AccountCreateSchema })
   .post("/index", createAccountHandler, { body: AccountCreateSchema })
-  .get("/mutations", async ({ query }: any) => {
-    if (!isSupabaseConfigured()) return { success: false, data: [] };
-    const limit = query?.limit ? Number(query.limit) : 50;
-    const branchId = query?.branchId || "all";
-    const branchMap = getAccountBranches();
-    const branches = getBranches();
+  .get("/mutations", async ({ query }) => {
+    try {
+      if (!isDbConfigured()) return { success: false, data: [] };
+      const limit = query.limit ? Math.max(1, Math.min(500, Number(query.limit))) : 50;
+      const branchId = query.branchId || "all";
 
-    const { data, error } = await supabase
-      .from("account_mutations")
-      .select("*, account:accounts(*)")
-      .order("created_at", { ascending: false })
-      .limit(limit);
+      const db = await getDb();
+      const [res, branches] = await Promise.all([
+        db.execute({
+          sql: `SELECT m.*,
+                       a.id AS acc_id, a.account_name AS acc_name, a.balance AS acc_balance,
+                       a.image_url AS acc_image_url, a.is_active AS acc_is_active,
+                       a.branch_id AS acc_branch_id, a.created_at AS acc_created_at, a.updated_at AS acc_updated_at
+                FROM account_mutations m
+                LEFT JOIN accounts a ON a.id = m.account_id
+                ORDER BY m.created_at DESC, m.id DESC
+                LIMIT ?`,
+          args: [limit],
+        }),
+        getBranches(),
+      ]);
 
-    if (error) return { success: false, error: { code: error.code, message: error.message } };
+      let enriched = res.rows.map((row) => {
+        const bId = toStr(row.acc_branch_id, "all");
+        const mutationType: MutationType = toStr(row.mutation_type) === "out" ? "out" : "in";
+        return {
+          id: toNum(row.id),
+          account_id: toNum(row.account_id),
+          mutation_type: mutationType,
+          amount: toNum(row.amount),
+          balance_after: toNum(row.balance_after),
+          reference_type: toStr(row.reference_type),
+          reference_id: toNullableNum(row.reference_id),
+          note: toNullableStr(row.note),
+          created_at: toStr(row.created_at),
+          branch_id: bId,
+          branch_name: resolveBranchName(bId, branches),
+          account: row.acc_id
+            ? {
+                id: toNum(row.acc_id),
+                account_name: toStr(row.acc_name),
+                balance: toNum(row.acc_balance),
+                image_url: toNullableStr(row.acc_image_url),
+                is_active: toBool(row.acc_is_active),
+                branch_id: bId,
+                created_at: toStr(row.acc_created_at),
+                updated_at: toStr(row.acc_updated_at),
+              }
+            : null,
+        };
+      });
 
-    let enriched = (data || []).map((m: any) => {
-      const bId = branchMap[String(m.account_id)] || "all";
-      let bName = "Tergabung (Semua Cabang)";
-      if (bId !== "all") {
-        const bObj = branches.find((b: any) => b.id === bId);
-        if (bObj) bName = bObj.name;
+      if (branchId !== "all") {
+        enriched = enriched.filter((m) => m.branch_id === branchId || m.branch_id === "all");
       }
-      return {
-        ...m,
-        branch_id: bId,
-        branch_name: bName
-      };
-    });
 
-    if (branchId !== "all") {
-      enriched = enriched.filter((m: any) => m.branch_id === branchId || m.branch_id === "all");
+      return { success: true, data: enriched };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
-
-    return { success: true, data: enriched };
   })
   .get("/:id", async ({ params }) => {
-    if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-    const id = Number(params.id);
-    const { data: account, error } = await supabase.from("accounts").select("*").eq("id", id).single();
-    if (error) return { success: false, error: { code: error.code, message: error.message } };
+    try {
+      if (!isDbConfigured()) {
+        return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+      }
+      const db = await getDb();
+      const id = Number(params.id);
 
-    const { data: mutations } = await supabase
-      .from("account_mutations")
-      .select("*")
-      .eq("account_id", id)
-      .order("created_at", { ascending: false })
-      .limit(20);
+      const [accRes, mutRes, branches] = await Promise.all([
+        db.execute({ sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1", args: [id] }),
+        db.execute({
+          sql: "SELECT * FROM account_mutations WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT 20",
+          args: [id],
+        }),
+        getBranches(),
+      ]);
 
-    return { success: true, data: { ...account, recent_mutations: mutations || [] } };
-  })
-  .put("/:id", async ({ params, body }) => {
-    if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-    const id = Number(params.id);
-    const updateData: any = { updated_at: new Date().toISOString() };
-    if (body.account_name !== undefined) updateData.account_name = body.account_name;
-    if (body.image_url !== undefined) updateData.image_url = body.image_url;
-    if (body.is_active !== undefined) updateData.is_active = body.is_active;
+      if (!accRes.rows[0]) {
+        return { success: false, error: { code: "NOT_FOUND", message: "Rekening tidak ditemukan" } };
+      }
 
-    if (body.branch_id !== undefined) {
-      const map = getAccountBranches();
-      map[String(id)] = body.branch_id;
-      saveAccountBranches(map);
+      const account = mapAccountRow(accRes.rows[0] as Record<string, unknown>, branches);
+      const recentMutations = mutRes.rows.map((m) => ({
+        id: toNum(m.id),
+        account_id: toNum(m.account_id),
+        mutation_type: toStr(m.mutation_type) === "out" ? "out" : "in",
+        amount: toNum(m.amount),
+        balance_after: toNum(m.balance_after),
+        reference_type: toStr(m.reference_type),
+        reference_id: toNullableNum(m.reference_id),
+        note: toNullableStr(m.note),
+        created_at: toStr(m.created_at),
+      }));
+
+      return { success: true, data: { ...account, recent_mutations: recentMutations } };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
-
-    const { data, error } = await supabase
-      .from("accounts")
-      .update(updateData)
-      .eq("id", id)
-      .select()
-      .single();
-
-    if (error) return { success: false, error: { code: error.code, message: error.message } };
-    return { success: true, data };
-  }, {
-    body: AccountUpdateSchema
   })
-  .delete("/:id", async ({ params, query, headers }: any) => {
-    if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-    const id = Number(params.id);
-    const isForce = query?.force === "true" || query?.force === true;
-    const role = (headers?.["x-user-role"] || query?.role || "").toLowerCase();
+  .put(
+    "/:id",
+    async ({ params, body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+        }
+        const db = await getDb();
+        const id = Number(params.id);
+        const existingRes = await db.execute({
+          sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
+          args: [id],
+        });
+        if (!existingRes.rows[0]) {
+          return { success: false, error: { code: "NOT_FOUND", message: "Rekening tidak ditemukan" } };
+        }
 
-    // Fitur Force Delete khusus untuk role Owner: hapus rekening dan seluruh mutasinya
-    if (isForce) {
-      if (role && role !== "owner") {
+        const current = mapAccountRow(existingRes.rows[0] as Record<string, unknown>);
+        const now = new Date().toISOString();
+        const nextName = body.account_name !== undefined ? body.account_name.trim() : current.account_name;
+        const nextImage = body.image_url !== undefined ? body.image_url : current.image_url;
+        const nextActive = body.is_active !== undefined ? body.is_active : current.is_active;
+        const nextBranch = body.branch_id !== undefined ? body.branch_id : current.branch_id;
+
+        await db.execute({
+          sql: `UPDATE accounts
+                SET account_name = ?, image_url = ?, is_active = ?, branch_id = ?, updated_at = ?
+                WHERE id = ?`,
+          args: [nextName, nextImage, nextActive ? 1 : 0, nextBranch, now, id],
+        });
+
+        const updated = await db.execute({
+          sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
+          args: [id],
+        });
         return {
-          success: false,
-          error: { code: "FORBIDDEN", message: "Akses ditolak: Hanya akun dengan peran Owner yang berhak menghapus paksa rekening beserta mutasinya!" }
+          success: true,
+          data: updated.rows[0] ? mapAccountRow(updated.rows[0] as Record<string, unknown>) : null,
+        };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: AccountUpdateSchema,
+    }
+  )
+  .delete("/:id", async ({ params, query, headers }) => {
+    try {
+      if (!isDbConfigured()) {
+        return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+      }
+      const db = await getDb();
+      const id = Number(params.id);
+      const isForce = query.force === "true";
+      const role = (headers["x-user-role"] || query.role || "").toLowerCase();
+
+      if (isForce) {
+        if (role && role !== "owner") {
+          return {
+            success: false,
+            error: {
+              code: "FORBIDDEN",
+              message: "Akses ditolak: Hanya akun dengan peran Owner yang berhak menghapus paksa rekening beserta mutasinya!",
+            },
+          };
+        }
+
+        const tx = await db.transaction("write");
+        try {
+          await tx.execute({ sql: "DELETE FROM account_mutations WHERE account_id = ?", args: [id] });
+          await tx.execute({
+            sql: "DELETE FROM account_transfers WHERE from_account_id = ? OR to_account_id = ?",
+            args: [id, id],
+          });
+          await tx.execute({ sql: "DELETE FROM accounts WHERE id = ?", args: [id] });
+          await tx.commit();
+        } catch (err) {
+          await tx.rollback();
+          throw err;
+        }
+
+        return {
+          success: true,
+          message: "Rekening dan SELURUH riwayat mutasinya berhasil dihapus paksa secara permanen!",
         };
       }
 
-      // 1. Hapus seluruh mutasi rekening ini terlebih dahulu
-      const { error: mutError } = await supabase
-        .from("account_mutations")
-        .delete()
-        .eq("account_id", id);
+      const countRes = await db.execute({
+        sql: "SELECT COUNT(*) AS cnt FROM account_mutations WHERE account_id = ?",
+        args: [id],
+      });
+      const count = toNum(countRes.rows[0]?.cnt);
 
-      if (mutError) {
-        console.error("Gagal menghapus mutasi rekening:", mutError);
+      if (count > 0) {
+        await db.execute({
+          sql: "UPDATE accounts SET is_active = 0, updated_at = ? WHERE id = ?",
+          args: [new Date().toISOString(), id],
+        });
+        return {
+          success: true,
+          isDeactivated: true,
+          message:
+            "Rekening dinonaktifkan (karena memiliki riwayat mutasi). Khusus Owner dapat menggunakan Hapus Paksa untuk menghapus permanen beserta mutasinya.",
+        };
       }
 
-      // 2. Hapus riwayat transfer antar rekening yang melibatkan akun ini jika ada
-      await supabase
-        .from("account_transfers")
-        .delete()
-        .or(`from_account_id.eq.${id},to_account_id.eq.${id}`);
-
-      // 3. Hapus pemetaan cabang di file sistem
-      const branchMap = getAccountBranches();
-      if (branchMap[String(id)]) {
-        delete branchMap[String(id)];
-        saveAccountBranches(branchMap);
-      }
-
-      // 4. Hapus rekening dari tabel accounts Supabase
-      const { error: delError } = await supabase.from("accounts").delete().eq("id", id);
-      if (delError) {
-        return { success: false, error: { code: delError.code, message: delError.message } };
-      }
-
-      return {
-        success: true,
-        message: "Rekening dan SELURUH riwayat mutasinya berhasil dihapus paksa secara permanen!"
-      };
-    }
-
-    // Normal non-force delete:
-    const { count } = await supabase
-      .from("account_mutations")
-      .select("*", { count: "exact", head: true })
-      .eq("account_id", id);
-
-    if (count && count > 0) {
-      const { data, error } = await supabase
-        .from("accounts")
-        .update({ is_active: false, updated_at: new Date().toISOString() })
-        .eq("id", id)
-        .select()
-        .single();
-      if (error) return { success: false, error: { code: error.code, message: error.message } };
-      return {
-        success: true,
-        isDeactivated: true,
-        message: "Rekening dinonaktifkan (karena memiliki riwayat mutasi). Khusus Owner dapat menggunakan Hapus Paksa untuk menghapus permanen beserta mutasinya."
-      };
-    } else {
-      const branchMap = getAccountBranches();
-      if (branchMap[String(id)]) {
-        delete branchMap[String(id)];
-        saveAccountBranches(branchMap);
-      }
-
-      const { error } = await supabase.from("accounts").delete().eq("id", id);
-      if (error) return { success: false, error: { code: error.code, message: error.message } };
+      await db.execute({ sql: "DELETE FROM accounts WHERE id = ?", args: [id] });
       return { success: true, message: "Rekening berhasil dihapus permanen" };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
   })
-  .post("/transfer", async ({ body }) => {
-    if (!isSupabaseConfigured()) return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-    const { fromAccountId, toAccountId, amount, transferFee = 0, note } = body;
-    if (fromAccountId === toAccountId) {
-      return { success: false, error: { code: "BAD_REQUEST", message: "Rekening asal dan tujuan tidak boleh sama" } };
+  .post(
+    "/transfer",
+    async ({ body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+        }
+        const fromAccountId = Number(body.fromAccountId);
+        const toAccountId = Number(body.toAccountId);
+        const amount = Number(body.amount);
+        const transferFee = Number(body.transferFee ?? 0);
+        const note = body.note ?? null;
+
+        if (fromAccountId === toAccountId) {
+          return {
+            success: false,
+            error: { code: "BAD_REQUEST", message: "Rekening asal dan tujuan tidak boleh sama" },
+          };
+        }
+
+        const db = await getDb();
+        const tx = await db.transaction("write");
+        try {
+          const senderRes = await tx.execute({
+            sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
+            args: [fromAccountId],
+          });
+          if (!senderRes.rows[0]) {
+            await tx.rollback();
+            return { success: false, error: { code: "NOT_FOUND", message: "Rekening pengirim tidak ditemukan" } };
+          }
+
+          const sender = mapAccountRow(senderRes.rows[0] as Record<string, unknown>);
+          const totalDeducted = amount + transferFee;
+          if (sender.balance < totalDeducted) {
+            await tx.rollback();
+            return {
+              success: false,
+              error: { code: "INSUFFICIENT_FUNDS", message: `Saldo ${sender.account_name} tidak mencukupi` },
+            };
+          }
+
+          const receiverRes = await tx.execute({
+            sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
+            args: [toAccountId],
+          });
+          if (!receiverRes.rows[0]) {
+            await tx.rollback();
+            return { success: false, error: { code: "NOT_FOUND", message: "Rekening tujuan tidak ditemukan" } };
+          }
+          const receiver = mapAccountRow(receiverRes.rows[0] as Record<string, unknown>);
+
+          const refNo = `TF-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+          const now = new Date().toISOString();
+
+          const transferInsert = await tx.execute({
+            sql: `INSERT INTO account_transfers
+                  (reference_no, from_account_id, to_account_id, amount, transfer_fee, total_deducted, note)
+                  VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            args: [refNo, fromAccountId, toAccountId, amount, transferFee, totalDeducted, note],
+          });
+          const transferId = Number(transferInsert.lastInsertRowid);
+
+          const newSenderBalance = sender.balance - totalDeducted;
+          await tx.execute({
+            sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+            args: [newSenderBalance, now, fromAccountId],
+          });
+          await tx.execute({
+            sql: `INSERT INTO account_mutations
+                  (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
+                  VALUES (?, 'out', ?, ?, 'transfer', ?, ?)`,
+            args: [
+              fromAccountId,
+              totalDeducted,
+              newSenderBalance,
+              transferId,
+              `Transfer Keluar ke ${receiver.account_name} (${refNo})`,
+            ],
+          });
+
+          const newReceiverBalance = receiver.balance + amount;
+          await tx.execute({
+            sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+            args: [newReceiverBalance, now, toAccountId],
+          });
+          await tx.execute({
+            sql: `INSERT INTO account_mutations
+                  (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note)
+                  VALUES (?, 'in', ?, ?, 'transfer', ?, ?)`,
+            args: [
+              toAccountId,
+              amount,
+              newReceiverBalance,
+              transferId,
+              `Transfer Masuk dari ${sender.account_name} (${refNo})`,
+            ],
+          });
+
+          if (transferFee > 0) {
+            await tx.execute({
+              sql: "INSERT INTO expenses (date, amount, category, description) VALUES (?, ?, ?, ?)",
+              args: [now.split("T")[0], transferFee, "Biaya Transfer Antar Bank", `Biaya admin transfer ${refNo}`],
+            });
+          }
+
+          await tx.commit();
+          return { success: true, data: { referenceNo: refNo } };
+        } catch (err) {
+          await tx.rollback();
+          throw err;
+        }
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: AccountTransferSchema,
     }
-
-    const { data: sender } = await supabase.from("accounts").select("*").eq("id", fromAccountId).single();
-    if (!sender) return { success: false, error: { code: "NOT_FOUND", message: "Rekening pengirim tidak ditemukan" } };
-
-    const totalDeducted = Number(amount) + Number(transferFee);
-    if (Number(sender.balance) < totalDeducted) {
-      return { success: false, error: { code: "INSUFFICIENT_FUNDS", message: `Saldo ${sender.account_name} tidak mencukupi` } };
-    }
-
-    const { data: receiver } = await supabase.from("accounts").select("*").eq("id", toAccountId).single();
-    if (!receiver) return { success: false, error: { code: "NOT_FOUND", message: "Rekening tujuan tidak ditemukan" } };
-
-    const refNo = `TF-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-
-    const { data: transferRecord, error: txError } = await supabase
-      .from("account_transfers")
-      .insert({
-        reference_no: refNo,
-        from_account_id: fromAccountId,
-        to_account_id: toAccountId,
-        amount,
-        transfer_fee: transferFee,
-        total_deducted: totalDeducted,
-        note,
-      })
-      .select()
-      .single();
-
-    if (txError) return { success: false, error: { code: txError.code, message: txError.message } };
-
-    const newSenderBalance = Number(sender.balance) - totalDeducted;
-    await supabase.from("accounts").update({ balance: newSenderBalance }).eq("id", fromAccountId);
-    await supabase.from("account_mutations").insert({
-      account_id: fromAccountId,
-      mutation_type: "out",
-      amount: totalDeducted,
-      balance_after: newSenderBalance,
-      reference_type: "transfer",
-      reference_id: transferRecord.id,
-      note: `Transfer Keluar ke ${receiver.account_name} (${refNo})`,
-    });
-
-    const newReceiverBalance = Number(receiver.balance) + Number(amount);
-    await supabase.from("accounts").update({ balance: newReceiverBalance }).eq("id", toAccountId);
-    await supabase.from("account_mutations").insert({
-      account_id: toAccountId,
-      mutation_type: "in",
-      amount: Number(amount),
-      balance_after: newReceiverBalance,
-      reference_type: "transfer",
-      reference_id: transferRecord.id,
-      note: `Transfer Masuk dari ${sender.account_name} (${refNo})`,
-    });
-
-    if (transferFee > 0) {
-      await supabase.from("expenses").insert({
-        date: new Date().toISOString().split("T")[0],
-        amount: transferFee,
-        category: "Biaya Transfer Antar Bank",
-        description: `Biaya admin transfer ${refNo}`,
-      });
-    }
-
-    return { success: true, data: { referenceNo: refNo } };
-  }, {
-    body: AccountTransferSchema
-  });
+  );

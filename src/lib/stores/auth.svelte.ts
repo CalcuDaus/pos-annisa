@@ -11,7 +11,7 @@ export interface User {
   role: "owner" | "admin" | "kasir";
   branch_id: string; // 'all' for owner, or 'cabang-1', 'cabang-2'
   branch_name: string;
-  avatar_url?: string;
+  avatar_url?: string | null;
 }
 
 export interface SessionInfo {

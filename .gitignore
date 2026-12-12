@@ -37,3 +37,6 @@ AGENT.md
 CLAUDE.md
 .agent-mem/
 server/src/data/sessions.json
+*.db
+*.db-wal
+*.db-shm

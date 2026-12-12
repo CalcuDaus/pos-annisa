@@ -1,66 +1,45 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
+import { getDb, toBool, toNum, toStr } from "../../config/db";
+import type { SessionRecord } from "../../types/models";
 
-const SESSIONS_FILE = path.resolve(process.cwd(), "server/src/data/sessions.json");
-
-export interface SessionData {
-  token: string;
-  userId: string;
-  rememberMe: boolean;
-  createdAt: number;
-  expiresAt: number;
-  lastActiveAt: number;
-}
-
-// In-memory cache for fast lookups
-const sessionsMap = new Map<string, SessionData>();
-
-function loadSessions(): void {
-  try {
-    if (fs.existsSync(SESSIONS_FILE)) {
-      const raw = fs.readFileSync(SESSIONS_FILE, "utf-8");
-      const list: SessionData[] = JSON.parse(raw);
-      const now = Date.now();
-      sessionsMap.clear();
-      for (const sess of list) {
-        if (sess.expiresAt > now) {
-          sessionsMap.set(sess.token, sess);
-        }
-      }
-    }
-  } catch (e) {
-    console.error("Gagal membaca sessions.json:", e);
-  }
-}
-
-function persistSessions(): void {
-  try {
-    fs.mkdirSync(path.dirname(SESSIONS_FILE), { recursive: true });
-    const list = Array.from(sessionsMap.values());
-    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(list, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Gagal menyimpan sessions.json:", e);
-  }
-}
-
-// Initialize sessions on load
-loadSessions();
+export type SessionData = SessionRecord;
 
 // Session durations
 const NORMAL_SESSION_DURATION = 12 * 60 * 60 * 1000; // 12 jam (Shift kerja kasir)
 const REMEMBER_SESSION_DURATION = 30 * 24 * 60 * 60 * 1000; // 30 hari
+const TOUCH_INTERVAL_MS = 5 * 60 * 1000; // Update last_active_at max every 5 mins
+
+function extractToken(token?: string | null): string {
+  if (!token) return "";
+  return token.startsWith("Bearer ") ? token.slice(7).trim() : token.trim();
+}
 
 /**
- * Buat sesi baru untuk pengguna yang berhasil login
+ * Buat sesi baru di database Turso untuk pengguna yang berhasil login
  */
-export function createSession(userId: string, rememberMe = false): SessionData {
+export async function createSession(userId: string, rememberMe = false): Promise<SessionRecord> {
+  const db = await getDb();
   const now = Date.now();
   const randomPart = crypto.randomBytes(24).toString("hex");
   const token = `sess_${userId}_${randomPart}_${now.toString(36)}`;
   const expiresAt = now + (rememberMe ? REMEMBER_SESSION_DURATION : NORMAL_SESSION_DURATION);
 
-  const session: SessionData = {
+  await db.batch(
+    [
+      {
+        sql: "DELETE FROM sessions WHERE expires_at <= ?",
+        args: [now],
+      },
+      {
+        sql: `INSERT INTO sessions (token, user_id, remember_me, created_at, expires_at, last_active_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [token, userId, rememberMe ? 1 : 0, now, expiresAt, now],
+      },
+    ],
+    "write"
+  );
+
+  return {
     token,
     userId,
     rememberMe,
@@ -68,86 +47,92 @@ export function createSession(userId: string, rememberMe = false): SessionData {
     expiresAt,
     lastActiveAt: now,
   };
-
-  sessionsMap.set(token, session);
-  persistSessions();
-  return session;
 }
 
 /**
- * Validasi dan ambil data sesi berdasarkan token
+ * Validasi dan ambil data sesi dari Turso berdasarkan Bearer token
  */
-export function getSession(token?: string | null): SessionData | null {
-  if (!token) return null;
-  const cleanToken = token.startsWith("Bearer ") ? token.slice(7).trim() : token.trim();
+export async function getSession(token?: string | null): Promise<SessionRecord | null> {
+  const cleanToken = extractToken(token);
   if (!cleanToken) return null;
 
-  const session = sessionsMap.get(cleanToken);
-  if (!session) return null;
+  const db = await getDb();
+  const res = await db.execute({
+    sql: "SELECT token, user_id, remember_me, created_at, expires_at, last_active_at FROM sessions WHERE token = ? LIMIT 1",
+    args: [cleanToken],
+  });
 
+  const row = res.rows[0];
+  if (!row) return null;
+
+  const expiresAt = toNum(row.expires_at);
   const now = Date.now();
-  if (now > session.expiresAt) {
-    // Sesi sudah kedaluwarsa
-    sessionsMap.delete(cleanToken);
-    persistSessions();
+
+  if (now > expiresAt) {
+    await db.execute({
+      sql: "DELETE FROM sessions WHERE token = ?",
+      args: [cleanToken],
+    });
     return null;
   }
 
-  // Perbarui waktu aktivitas terakhir
-  session.lastActiveAt = now;
-  return session;
+  const lastActiveAt = toNum(row.last_active_at);
+  if (now - lastActiveAt > TOUCH_INTERVAL_MS) {
+    await db
+      .execute({
+        sql: "UPDATE sessions SET last_active_at = ? WHERE token = ?",
+        args: [now, cleanToken],
+      })
+      .catch(() => {
+        // Non-critical activity timestamp update
+      });
+  }
+
+  return {
+    token: toStr(row.token),
+    userId: toStr(row.user_id),
+    rememberMe: toBool(row.remember_me),
+    createdAt: toNum(row.created_at),
+    expiresAt,
+    lastActiveAt: now,
+  };
 }
 
 /**
  * Hapus sesi (Logout)
  */
-export function destroySession(token?: string | null): boolean {
-  if (!token) return false;
-  const cleanToken = token.startsWith("Bearer ") ? token.slice(7).trim() : token.trim();
+export async function destroySession(token?: string | null): Promise<boolean> {
+  const cleanToken = extractToken(token);
   if (!cleanToken) return false;
 
-  const existed = sessionsMap.delete(cleanToken);
-  if (existed) {
-    persistSessions();
-  }
-  return existed;
+  const db = await getDb();
+  const res = await db.execute({
+    sql: "DELETE FROM sessions WHERE token = ?",
+    args: [cleanToken],
+  });
+  return (res.rowsAffected ?? 0) > 0;
 }
 
 /**
- * Hapus seluruh sesi milik pengguna tertentu (misal jika di-revoke)
+ * Hapus seluruh sesi milik pengguna tertentu
  */
-export function destroyUserSessions(userId: string): number {
-  let count = 0;
-  for (const [token, sess] of sessionsMap.entries()) {
-    if (sess.userId === userId) {
-      sessionsMap.delete(token);
-      count++;
-    }
-  }
-  if (count > 0) {
-    persistSessions();
-  }
-  return count;
+export async function destroyUserSessions(userId: string): Promise<number> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: "DELETE FROM sessions WHERE user_id = ?",
+    args: [userId],
+  });
+  return res.rowsAffected ?? 0;
 }
 
 /**
- * Bersihkan sesi yang sudah kadaluarsa secara berkala
+ * Bersihkan seluruh sesi yang sudah kedaluwarsa
  */
-export function cleanExpiredSessions(): number {
-  const now = Date.now();
-  let cleaned = 0;
-  for (const [token, sess] of sessionsMap.entries()) {
-    if (now > sess.expiresAt) {
-      sessionsMap.delete(token);
-      cleaned++;
-    }
-  }
-  if (cleaned > 0) {
-    persistSessions();
-  }
-  return cleaned;
+export async function cleanExpiredSessions(): Promise<number> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: "DELETE FROM sessions WHERE expires_at <= ?",
+    args: [Date.now()],
+  });
+  return res.rowsAffected ?? 0;
 }
-
-// Jadwalkan pembersihan otomatis tiap 30 menit
-setInterval(cleanExpiredSessions, 30 * 60 * 1000);
-

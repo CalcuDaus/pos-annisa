@@ -1,182 +1,327 @@
 import { Elysia, t } from "elysia";
-import fs from "node:fs";
-import path from "node:path";
-import { supabase, isSupabaseConfigured } from "../../config/supabase";
+import {
+  getDb,
+  isDbConfigured,
+  toBool,
+  toNum,
+  toStr,
+  toNullableStr,
+  formatDbError,
+} from "../../config/db";
+import type { BranchRecord } from "../../types/models";
 
-const BRANCHES_FILE = path.resolve(process.cwd(), "server/src/data/branches.json");
-const ACCOUNT_BRANCHES_FILE = path.resolve(process.cwd(), "server/src/data/account-branches.json");
-const BRANCH_STOCKS_FILE = path.resolve(process.cwd(), "server/src/data/branch-stocks.json");
+function mapBranchRow(row: Record<string, unknown>): BranchRecord {
+  return {
+    id: toStr(row.id),
+    name: toStr(row.name),
+    code: toStr(row.code),
+    address: toStr(row.address),
+    phone: toStr(row.phone),
+    is_active: toBool(row.is_active),
+    created_at: toStr(row.created_at),
+    updated_at: toStr(row.updated_at),
+  };
+}
 
-export function getBranches() {
-  try {
-    if (fs.existsSync(BRANCHES_FILE)) {
-      return JSON.parse(fs.readFileSync(BRANCHES_FILE, "utf-8"));
+export async function getBranches(): Promise<BranchRecord[]> {
+  const db = await getDb();
+  const res = await db.execute("SELECT * FROM branches ORDER BY id ASC");
+  return res.rows.map((r) => mapBranchRow(r as Record<string, unknown>));
+}
+
+export async function getAccountBranches(): Promise<Record<string, string>> {
+  const db = await getDb();
+  const res = await db.execute("SELECT id, branch_id FROM accounts");
+  const map: Record<string, string> = {};
+  for (const row of res.rows) {
+    map[String(toNum(row.id))] = toStr(row.branch_id, "all");
+  }
+  return map;
+}
+
+export async function getBranchStocks(): Promise<Record<string, Record<string, number>>> {
+  const db = await getDb();
+  const res = await db.execute("SELECT product_id, branch_id, stock FROM branch_stocks");
+  const map: Record<string, Record<string, number>> = {};
+  for (const row of res.rows) {
+    const prodKey = String(toNum(row.product_id));
+    const branchId = toStr(row.branch_id);
+    if (!map[prodKey]) {
+      map[prodKey] = {};
     }
-  } catch (e) {
-    console.error("Gagal baca branches.json:", e);
+    map[prodKey][branchId] = toNum(row.stock);
   }
-  return [
-    { id: "cabang-1", name: "Toko 1 (Pusat)", code: "TKO-01", address: "Jl. Ahmad Yani No. 12, Pusat", phone: "0812-3456-7890", is_active: true, created_at: new Date().toISOString() },
-    { id: "cabang-2", name: "Toko 2 (Cabang)", code: "TKO-02", address: "Jl. Sudirman No. 45, Cabang Timur", phone: "0812-9876-5432", is_active: true, created_at: new Date().toISOString() }
-  ];
+  return map;
 }
 
-export function saveBranches(branches: any[]) {
-  try {
-    fs.mkdirSync(path.dirname(BRANCHES_FILE), { recursive: true });
-    fs.writeFileSync(BRANCHES_FILE, JSON.stringify(branches, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Gagal simpan branches.json:", e);
-  }
-}
+export async function upsertBranchStock(
+  productId: number,
+  branchId: string,
+  stock: number
+): Promise<Record<string, number>> {
+  const db = await getDb();
+  const safeStock = Math.max(0, Math.floor(stock));
+  const now = new Date().toISOString();
 
-export function getAccountBranches() {
-  try {
-    if (fs.existsSync(ACCOUNT_BRANCHES_FILE)) {
-      return JSON.parse(fs.readFileSync(ACCOUNT_BRANCHES_FILE, "utf-8"));
-    }
-  } catch (e) {
-    console.error("Gagal baca account-branches.json:", e);
-  }
-  return { "1": "cabang-1", "2": "all", "3": "all", "4": "cabang-1", "5": "cabang-2" };
-}
+  await db.execute({
+    sql: `INSERT INTO branch_stocks (product_id, branch_id, stock, updated_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT (product_id, branch_id)
+          DO UPDATE SET stock = excluded.stock, updated_at = excluded.updated_at`,
+    args: [productId, branchId, safeStock, now],
+  });
 
-export function saveAccountBranches(map: Record<string, string>) {
-  try {
-    fs.mkdirSync(path.dirname(ACCOUNT_BRANCHES_FILE), { recursive: true });
-    fs.writeFileSync(ACCOUNT_BRANCHES_FILE, JSON.stringify(map, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Gagal simpan account-branches.json:", e);
-  }
-}
+  const rows = await db.execute({
+    sql: "SELECT branch_id, stock FROM branch_stocks WHERE product_id = ?",
+    args: [productId],
+  });
 
-export function getBranchStocks() {
-  try {
-    if (fs.existsSync(BRANCH_STOCKS_FILE)) {
-      return JSON.parse(fs.readFileSync(BRANCH_STOCKS_FILE, "utf-8"));
-    }
-  } catch (e) {
-    console.error("Gagal baca branch-stocks.json:", e);
+  const result: Record<string, number> = {};
+  let totalStock = 0;
+  for (const row of rows.rows) {
+    const s = toNum(row.stock);
+    result[toStr(row.branch_id)] = s;
+    totalStock += s;
   }
-  return {};
-}
 
-export function saveBranchStocks(map: Record<string, Record<string, number>>) {
-  try {
-    fs.mkdirSync(path.dirname(BRANCH_STOCKS_FILE), { recursive: true });
-    fs.writeFileSync(BRANCH_STOCKS_FILE, JSON.stringify(map, null, 2), "utf-8");
-  } catch (e) {
-    console.error("Gagal simpan branch-stocks.json:", e);
-  }
+  await db.execute({
+    sql: "UPDATE products SET stock = ?, updated_at = ? WHERE id = ?",
+    args: [totalStock, now, productId],
+  });
+
+  return result;
 }
 
 export const branchesModule = new Elysia({ prefix: "/branches" })
-  .get("/", () => {
-    const branches = getBranches();
-    return { success: true, data: branches };
+  .get("/", async () => {
+    try {
+      if (!isDbConfigured()) return { success: false, data: [] };
+      const branches = await getBranches();
+      return { success: true, data: branches };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
   })
-  .post("/", ({ body }: any) => {
-    const branches = getBranches();
-    const newId = `cabang-${branches.length + 1}`;
-    const newBranch = {
-      id: newId,
-      name: body.name,
-      code: body.code || `TKO-0${branches.length + 1}`,
-      address: body.address || "",
-      phone: body.phone || "",
-      is_active: true,
-      created_at: new Date().toISOString()
-    };
-    branches.push(newBranch);
-    saveBranches(branches);
-    return { success: true, data: newBranch, message: "Cabang baru berhasil ditambahkan" };
-  }, {
-    body: t.Object({
-      name: t.String(),
-      code: t.Optional(t.String()),
-      address: t.Optional(t.String()),
-      phone: t.Optional(t.String())
-    })
-  })
+  .post(
+    "/",
+    async ({ body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
+        }
+        const db = await getDb();
+        const existing = await getBranches();
+        let idx = existing.length + 1;
+        let newId = `cabang-${idx}`;
+        const existingIds = new Set(existing.map((b) => b.id));
+        while (existingIds.has(newId)) {
+          idx += 1;
+          newId = `cabang-${idx}`;
+        }
+
+        const now = new Date().toISOString();
+        const code = body.code || `TKO-0${idx}`;
+        const address = body.address || "";
+        const phone = body.phone || "";
+
+        await db.execute({
+          sql: `INSERT INTO branches (id, name, code, address, phone, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+          args: [newId, body.name, code, address, phone, now, now],
+        });
+
+        const newBranch: BranchRecord = {
+          id: newId,
+          name: body.name,
+          code,
+          address,
+          phone,
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        };
+
+        return { success: true, data: newBranch, message: "Cabang baru berhasil ditambahkan" };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        name: t.String(),
+        code: t.Optional(t.String()),
+        address: t.Optional(t.String()),
+        phone: t.Optional(t.String()),
+      }),
+    }
+  )
   .get("/account-mappings", async () => {
-    const map = getAccountBranches();
-    const branches = getBranches();
-    let accounts: any[] = [];
-    if (isSupabaseConfigured()) {
-      const { data } = await supabase.from("accounts").select("*").order("id", { ascending: true });
-      accounts = (data || []).map((acc: any) => {
-        const bId = map[String(acc.id)] || "all";
+    try {
+      if (!isDbConfigured()) {
+        return { success: true, data: [], meta: { mappings: {}, branches: [] } };
+      }
+      const db = await getDb();
+      const [branches, accRes] = await Promise.all([
+        getBranches(),
+        db.execute("SELECT * FROM accounts ORDER BY id ASC"),
+      ]);
+
+      const mappings: Record<string, string> = {};
+      const accounts = accRes.rows.map((row) => {
+        const id = toNum(row.id);
+        const accountName = toStr(row.account_name);
+        const bId = toStr(row.branch_id, "all");
+        mappings[String(id)] = bId;
+
         let bName = "Tergabung (Semua Cabang)";
         if (bId !== "all") {
-          const bObj = branches.find((b: any) => b.id === bId);
+          const bObj = branches.find((b) => b.id === bId);
           if (bObj) bName = bObj.name;
         }
+
         return {
-          ...acc,
-          name: acc.account_name,
-          type: (acc.account_name || "").toLowerCase().includes("kas") ? "cash" : "bank",
+          id,
+          account_name: accountName,
+          name: accountName,
+          balance: toNum(row.balance),
+          image_url: toNullableStr(row.image_url),
+          is_active: toBool(row.is_active),
+          created_at: toStr(row.created_at),
+          updated_at: toStr(row.updated_at),
+          type: accountName.toLowerCase().includes("kas") ? "cash" : "bank",
           branch_id: bId,
-          branch_name: bName
+          branch_name: bName,
         };
       });
+
+      return { success: true, data: accounts, meta: { mappings, branches } };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
-    return { success: true, data: accounts, meta: { mappings: map, branches } };
   })
-  .put("/account-mappings/:id", ({ params, body }: any) => {
-    const map = getAccountBranches();
-    map[params.id] = body.branch_id; // 'cabang-1', 'cabang-2', or 'all'
-    saveAccountBranches(map);
-    return { success: true, data: map, message: "Pengaturan cabang rekening diperbarui" };
-  }, {
-    body: t.Object({
-      branch_id: t.String()
-    })
-  })
-  .get("/stocks", () => {
-    const stocks = getBranchStocks();
-    return { success: true, data: stocks };
-  })
-  .put("/stocks/:productId", ({ params, body }: any) => {
-    const stocks = getBranchStocks();
-    stocks[params.productId] = {
-      ...(stocks[params.productId] || {}),
-      [body.branch_id]: Number(body.stock)
-    };
-    saveBranchStocks(stocks);
-    return { success: true, data: stocks[params.productId], message: "Stok cabang diperbarui" };
-  }, {
-    body: t.Object({
-      branch_id: t.String(),
-      stock: t.Numeric()
-    })
-  })
-  .get("/:id", ({ params }) => {
-    const branches = getBranches();
-    const branch = branches.find((b: any) => b.id === params.id);
-    if (!branch) {
-      return { success: false, error: { code: "NOT_FOUND", message: "Cabang tidak ditemukan" } };
+  .put(
+    "/account-mappings/:id",
+    async ({ params, body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
+        }
+        const db = await getDb();
+        const accountId = Number(params.id);
+        await db.execute({
+          sql: "UPDATE accounts SET branch_id = ?, updated_at = ? WHERE id = ?",
+          args: [body.branch_id, new Date().toISOString(), accountId],
+        });
+
+        const map = await getAccountBranches();
+        return { success: true, data: map, message: "Pengaturan cabang rekening diperbarui" };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        branch_id: t.String(),
+      }),
     }
-    return { success: true, data: branch };
-  })
-  .put("/:id", ({ params, body }: any) => {
-    const branches = getBranches();
-    const idx = branches.findIndex((b: any) => b.id === params.id);
-    if (idx === -1) {
-      return { success: false, error: { code: "NOT_FOUND", message: "Cabang tidak ditemukan" } };
+  )
+  .get("/stocks", async () => {
+    try {
+      if (!isDbConfigured()) return { success: true, data: {} };
+      const stocks = await getBranchStocks();
+      return { success: true, data: stocks };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
-    branches[idx] = {
-      ...branches[idx],
-      ...body,
-      updated_at: new Date().toISOString()
-    };
-    saveBranches(branches);
-    return { success: true, data: branches[idx], message: "Data cabang berhasil diperbarui" };
-  }, {
-    body: t.Object({
-      name: t.Optional(t.String()),
-      code: t.Optional(t.String()),
-      address: t.Optional(t.String()),
-      phone: t.Optional(t.String()),
-      is_active: t.Optional(t.Boolean())
-    })
-  });
+  })
+  .put(
+    "/stocks/:productId",
+    async ({ params, body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
+        }
+        const productId = Number(params.productId);
+        const updated = await upsertBranchStock(productId, body.branch_id, Number(body.stock));
+        return { success: true, data: updated, message: "Stok cabang diperbarui" };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        branch_id: t.String(),
+        stock: t.Numeric(),
+      }),
+    }
+  )
+  .get("/:id", async ({ params }) => {
+    try {
+      const db = await getDb();
+      const res = await db.execute({
+        sql: "SELECT * FROM branches WHERE id = ? LIMIT 1",
+        args: [params.id],
+      });
+      if (!res.rows[0]) {
+        return { success: false, error: { code: "NOT_FOUND", message: "Cabang tidak ditemukan" } };
+      }
+      return { success: true, data: mapBranchRow(res.rows[0] as Record<string, unknown>) };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  })
+  .put(
+    "/:id",
+    async ({ params, body }) => {
+      try {
+        const db = await getDb();
+        const existingRes = await db.execute({
+          sql: "SELECT * FROM branches WHERE id = ? LIMIT 1",
+          args: [params.id],
+        });
+        if (!existingRes.rows[0]) {
+          return { success: false, error: { code: "NOT_FOUND", message: "Cabang tidak ditemukan" } };
+        }
+
+        const current = mapBranchRow(existingRes.rows[0] as Record<string, unknown>);
+        const now = new Date().toISOString();
+        const nextName = body.name ?? current.name;
+        const nextCode = body.code ?? current.code;
+        const nextAddress = body.address ?? current.address;
+        const nextPhone = body.phone ?? current.phone;
+        const nextActive = body.is_active !== undefined ? body.is_active : current.is_active;
+
+        await db.execute({
+          sql: `UPDATE branches
+                SET name = ?, code = ?, address = ?, phone = ?, is_active = ?, updated_at = ?
+                WHERE id = ?`,
+          args: [nextName, nextCode, nextAddress, nextPhone, nextActive ? 1 : 0, now, params.id],
+        });
+
+        return {
+          success: true,
+          data: {
+            ...current,
+            name: nextName,
+            code: nextCode,
+            address: nextAddress,
+            phone: nextPhone,
+            is_active: nextActive,
+            updated_at: now,
+          },
+          message: "Data cabang berhasil diperbarui",
+        };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        name: t.Optional(t.String()),
+        code: t.Optional(t.String()),
+        address: t.Optional(t.String()),
+        phone: t.Optional(t.String()),
+        is_active: t.Optional(t.Boolean()),
+      }),
+    }
+  );

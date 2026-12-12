@@ -323,7 +323,7 @@
 
     const confirmed = await confirmDialog({
       title: "⚠️ HAPUS PAKSA REKENING?",
-      text: `PERINGATAN KHUSUS OWNER: Rekening "${acc.account_name || acc.name}" beserta SELURUH riwayat mutasinya akan DIHAPUS PERMANEN dari database Supabase. Semua jejak mutasi akun ini akan hilang dan tidak dapat dipulihkan! Lanjutkan?`,
+      text: `PERINGATAN KHUSUS OWNER: Rekening "${acc.account_name || acc.name}" beserta SELURUH riwayat mutasinya akan DIHAPUS PERMANEN dari database. Semua jejak mutasi akun ini akan hilang dan tidak dapat dipulihkan! Lanjutkan?`,
       isDanger: true,
       confirmText: "Ya, Hapus Paksa & Semua Mutasi"
     });

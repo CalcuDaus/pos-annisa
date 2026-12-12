@@ -33,8 +33,18 @@
 
   onMount(() => {
     loadBalance();
-    const interval = setInterval(loadBalance, 15000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      loadBalance();
+    }, 30000);
+    const onVisibility = () => {
+      if (!document.hidden) loadBalance();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   });
 </script>
 

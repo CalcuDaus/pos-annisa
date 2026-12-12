@@ -1,109 +1,148 @@
 import { Elysia, t } from "elysia";
-import { supabase, isSupabaseConfigured } from "../../config/supabase";
+import { getDb, isDbConfigured, toNum, toStr, formatDbError } from "../../config/db";
 
 export const categoriesModule = new Elysia({ prefix: "/categories" })
   .get("/", async () => {
-    if (!isSupabaseConfigured()) {
-      return {
-        success: true,
-        data: [
-          { id: 1, name: "Alat Tulis", created_at: new Date().toISOString(), product_count: 2 },
-          { id: 2, name: "Buku & Kertas", created_at: new Date().toISOString(), product_count: 1 },
-          { id: 3, name: "Voucher & Pulsa", created_at: new Date().toISOString(), product_count: 2 },
-        ],
-      };
+    try {
+      if (!isDbConfigured()) {
+        return { success: false, data: [] };
+      }
+
+      const db = await getDb();
+      const res = await db.execute(
+        `SELECT c.id, c.name, c.created_at, COUNT(p.id) AS product_count
+         FROM categories c
+         LEFT JOIN products p ON p.category_id = c.id
+         GROUP BY c.id
+         ORDER BY c.name ASC`
+      );
+
+      const formatted = res.rows.map((row) => ({
+        id: toNum(row.id),
+        name: toStr(row.name),
+        created_at: toStr(row.created_at),
+        product_count: toNum(row.product_count),
+      }));
+
+      return { success: true, data: formatted };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
-
-    const { data: categories, error } = await supabase
-      .from("categories")
-      .select("*, products(id)")
-      .order("name", { ascending: true });
-
-    if (error) {
-      return { success: false, error: { code: error.code, message: error.message } };
-    }
-
-    const formatted = (categories || []).map((c: any) => ({
-      id: c.id,
-      name: c.name,
-      created_at: c.created_at,
-      product_count: c.products ? c.products.length : 0,
-    }));
-
-    return { success: true, data: formatted };
   })
-  .post("/", async ({ body }) => {
-    if (!isSupabaseConfigured()) {
-      return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
+  .post(
+    "/",
+    async ({ body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
+        }
+
+        const db = await getDb();
+        const name = body.name.trim();
+        const insertRes = await db.execute({
+          sql: "INSERT INTO categories (name) VALUES (?)",
+          args: [name],
+        });
+        const newId = Number(insertRes.lastInsertRowid);
+        const created = await db.execute({
+          sql: "SELECT * FROM categories WHERE id = ? LIMIT 1",
+          args: [newId],
+        });
+        const row = created.rows[0];
+        return {
+          success: true,
+          data: row
+            ? {
+                id: toNum(row.id),
+                name: toStr(row.name),
+                created_at: toStr(row.created_at),
+              }
+            : { id: newId, name, created_at: new Date().toISOString() },
+        };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        name: t.String(),
+      }),
     }
+  )
+  .put(
+    "/:id",
+    async ({ params, body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
+        }
 
-    const { data, error } = await supabase
-      .from("categories")
-      .insert({ name: body.name.trim() })
-      .select()
-      .single();
+        const db = await getDb();
+        const id = Number(params.id);
+        const name = body.name.trim();
+        await db.execute({
+          sql: "UPDATE categories SET name = ? WHERE id = ?",
+          args: [name, id],
+        });
 
-    if (error) {
-      return { success: false, error: { code: error.code, message: error.message } };
+        const updated = await db.execute({
+          sql: "SELECT * FROM categories WHERE id = ? LIMIT 1",
+          args: [id],
+        });
+        const row = updated.rows[0];
+        if (!row) {
+          return { success: false, error: { code: "NOT_FOUND", message: "Kategori tidak ditemukan" } };
+        }
+        return {
+          success: true,
+          data: {
+            id: toNum(row.id),
+            name: toStr(row.name),
+            created_at: toStr(row.created_at),
+          },
+        };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        name: t.String(),
+      }),
     }
-
-    return { success: true, data };
-  }, {
-    body: t.Object({
-      name: t.String(),
-    }),
-  })
-  .put("/:id", async ({ params, body }) => {
-    if (!isSupabaseConfigured()) {
-      return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
-    }
-
-    const { data, error } = await supabase
-      .from("categories")
-      .update({ name: body.name.trim() })
-      .eq("id", params.id)
-      .select()
-      .single();
-
-    if (error) {
-      return { success: false, error: { code: error.code, message: error.message } };
-    }
-
-    return { success: true, data };
-  }, {
-    body: t.Object({
-      name: t.String(),
-    }),
-  })
+  )
   .delete("/:id", async ({ params }) => {
-    if (!isSupabaseConfigured()) {
-      return { success: false, error: { code: "CONFIG_ERROR", message: "Supabase unconfigured" } };
+    try {
+      if (!isDbConfigured()) {
+        return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
+      }
+
+      const db = await getDb();
+      const id = Number(params.id);
+
+      const countRes = await db.execute({
+        sql: "SELECT COUNT(*) AS cnt FROM products WHERE category_id = ?",
+        args: [id],
+      });
+      const count = toNum(countRes.rows[0]?.cnt);
+
+      if (count > 0) {
+        return {
+          success: false,
+          error: {
+            code: "HAS_PRODUCTS",
+            message: `Kategori tidak dapat dihapus karena masih digunakan oleh ${count} produk.`,
+          },
+        };
+      }
+
+      await db.execute({
+        sql: "DELETE FROM categories WHERE id = ?",
+        args: [id],
+      });
+
+      return { success: true, message: "Kategori berhasil dihapus" };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
     }
-
-    // Check if products exist in category
-    const { count } = await supabase
-      .from("products")
-      .select("*", { count: "exact", head: true })
-      .eq("category_id", params.id);
-
-    if (count && count > 0) {
-      return {
-        success: false,
-        error: {
-          code: "HAS_PRODUCTS",
-          message: `Kategori tidak dapat dihapus karena masih digunakan oleh ${count} produk.`,
-        },
-      };
-    }
-
-    const { error } = await supabase
-      .from("categories")
-      .delete()
-      .eq("id", params.id);
-
-    if (error) {
-      return { success: false, error: { code: error.code, message: error.message } };
-    }
-
-    return { success: true, message: "Kategori berhasil dihapus" };
   });
