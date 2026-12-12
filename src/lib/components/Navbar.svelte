@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { page } from "$app/state";
+  import { goto } from "$app/navigation";
   import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu, Sparkles } from "lucide-svelte";
   import { api } from "$lib/api";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
@@ -100,19 +101,24 @@
 
   <!-- Right: Metrics & User Profile & Actions -->
   <div class="navbar-right">
-    <!-- Quick AI Chat Button (hidden when already on /ai-assistant) -->
-    {#if !isAiPage}
-      <button
-        type="button"
-        class="ai-nav-btn"
-        onclick={() => ui.toggleAiDrawer()}
-        title="Buka Chat AI Kasir & Laporan (Ctrl+K)"
-        aria-label="Buka Chat AI"
-      >
-        <Sparkles size={15} />
-        <span class="ai-nav-text">Chat AI</span>
-      </button>
-    {/if}
+    <!-- Quick AI Chat Button (Always visible in Navbar, highlights when in AI mode) -->
+    <button
+      type="button"
+      class="ai-nav-btn"
+      class:ai-nav-active={isAiPage || ui.isAiDrawerOpen}
+      onclick={() => {
+        if (isAiPage) {
+          goto("/");
+        } else {
+          ui.toggleAiDrawer();
+        }
+      }}
+      title={isAiPage ? "Sedang di Mode AI (Klik untuk ke Dashboard)" : "Buka Chat AI Kasir & Laporan (Ctrl+K)"}
+      aria-label="Mode Chat AI"
+    >
+      <Sparkles size={15} />
+      <span class="ai-nav-text">Chat AI</span>
+    </button>
 
     <!-- Live Total Money Display -->
     <div class="balance-card">
@@ -306,9 +312,11 @@
     flex-shrink: 0;
   }
 
-  .ai-nav-btn:hover {
+  .ai-nav-btn:hover,
+  .ai-nav-btn.ai-nav-active {
     background: linear-gradient(135deg, #da6556, #eb895b);
     color: #fff;
+    border-color: transparent;
     transform: translateY(-1px);
   }
 

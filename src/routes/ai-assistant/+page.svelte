@@ -300,8 +300,9 @@
   }
 
   .live-total-box strong {
-    font-size: 1.25rem;
+    font-size: clamp(1.05rem, 4.5vw, 1.25rem);
     color: var(--palette-coral);
+    word-break: break-word;
   }
 
   .audit-pill-banner {
@@ -312,6 +313,13 @@
     border-radius: 10px;
     font-size: 0.73rem;
     line-height: 1.38;
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .audit-pill-banner :global(svg) {
+    flex-shrink: 0;
+    margin-top: 1px;
   }
 
   .audit-ok {
@@ -353,30 +361,40 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.35rem 0.5rem;
+    flex-wrap: wrap;
     padding: 0.55rem 0.65rem;
     border-radius: 10px;
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
+    min-width: 0;
   }
 
   .side-acc-left, .side-acc-right {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+  }
+
+  .side-acc-left {
+    flex: 1 1 130px;
   }
 
   .side-acc-left strong {
     font-size: 0.8rem;
     color: var(--text-main);
+    overflow-wrap: anywhere;
   }
 
   .side-acc-left span {
     font-size: 0.67rem;
     color: var(--text-muted);
+    overflow-wrap: anywhere;
   }
 
   .side-acc-right {
     text-align: right;
+    flex-shrink: 0;
   }
 
   .side-acc-right strong {

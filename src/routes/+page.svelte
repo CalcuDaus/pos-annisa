@@ -845,24 +845,34 @@
   /* --- 2-COLUMN MAIN NEUMORPHIC GRID --- */
   .neo-main-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1.5rem;
+    width: 100%;
   }
 
   @media (max-width: 1024px) {
     .neo-main-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
   .neo-card-panel {
     display: flex;
     flex-direction: column;
-    padding: 1.5rem;
+    padding: 1.35rem;
     border-radius: 24px;
     background: var(--bg-card);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-raised);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  @media (max-width: 640px) {
+    .neo-card-panel {
+      padding: 1rem;
+      border-radius: 18px;
+    }
   }
 
   .panel-header {
@@ -952,13 +962,13 @@
   /* --- 2X2 COMPACT ACCOUNTS GRID (2 COLUMNS x 2 ROWS) --- */
   .accounts-2x2-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.85rem;
   }
 
   @media (max-width: 540px) {
     .accounts-2x2-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 

@@ -663,22 +663,28 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.7rem 0.75rem;
     background: var(--bg-input);
     border-radius: var(--radius-md);
-    gap: 1rem;
+    gap: 0.3rem 0.75rem;
+    min-width: 0;
   }
 
   .info-label {
-    font-size: 0.85rem;
+    font-size: 0.82rem;
     color: var(--text-muted);
     font-weight: 600;
+    flex-shrink: 0;
   }
 
   .info-value {
-    font-size: 0.9rem;
+    font-size: 0.86rem;
     color: var(--text-main);
     text-align: right;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .role-badge {
@@ -713,10 +719,17 @@
 
   .pwa-status {
     display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 1rem;
+    align-items: flex-start;
+    gap: 0.8rem;
+    padding: 0.9rem;
     border-radius: var(--radius-md);
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .pwa-status :global(svg) {
+    flex-shrink: 0;
+    margin-top: 2px;
   }
 
   .pwa-status.installed {

@@ -1542,7 +1542,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.28rem;
-    padding: 0.85rem;
+    padding: 0.8rem;
     border-radius: var(--radius-md);
     background: var(--bg-card);
     border: 1px solid var(--border-subtle);
@@ -1550,6 +1550,8 @@
     text-align: left;
     transition: all 0.18s ease;
     box-shadow: var(--shadow-raised);
+    min-width: 0;
+    width: 100%;
   }
 
   .example-card:hover {
@@ -1560,12 +1562,16 @@
   .example-card strong {
     font-size: 0.8rem;
     color: var(--text-main);
-    line-height: 1.3;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .example-card small {
     font-size: 0.7rem;
     color: var(--text-muted);
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .ex-tag {
@@ -1674,7 +1680,7 @@
     width: 100%;
     max-width: 100%;
     min-width: 0;
-    overflow: hidden;
+    overflow: visible;
   }
 
   .draft-card.draft-committed {
@@ -1871,6 +1877,8 @@
     font-size: 0.72rem;
     color: var(--success);
     font-weight: 700;
+    min-width: 0;
+    word-break: break-all;
   }
 
   .btn-ghost {
@@ -1954,28 +1962,33 @@
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
     border-radius: 10px;
-    padding: 0.6rem 0.7rem;
+    padding: 0.55rem 0.65rem;
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
+    min-width: 0;
   }
 
   .rk-label {
-    font-size: 0.65rem;
+    font-size: 0.64rem;
     font-weight: 700;
     color: var(--text-muted);
     text-transform: uppercase;
+    overflow-wrap: anywhere;
   }
 
   .rk-val {
-    font-size: 0.92rem;
+    font-size: 0.88rem;
     font-weight: 800;
     color: var(--text-main);
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .rk-sub {
     font-size: 0.64rem;
     color: var(--text-subtle);
+    overflow-wrap: anywhere;
   }
 
   .report-section {
@@ -2004,9 +2017,10 @@
   }
 
   .report-mini-table th, .report-mini-table td {
-    padding: 0.45rem 0.6rem;
+    padding: 0.42rem 0.5rem;
     border-bottom: 1px solid var(--border-subtle);
     text-align: left;
+    word-break: break-word;
   }
 
   .report-mini-table th {
@@ -2034,8 +2048,9 @@
   .bd-row, .rc-row {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    gap: 0.5rem;
+    align-items: flex-start;
+    gap: 0.35rem 0.5rem;
+    flex-wrap: wrap;
     font-size: 0.75rem;
   }
 
@@ -2043,20 +2058,24 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1 1 150px;
   }
 
   .rc-title {
     font-weight: 700;
     color: var(--text-main);
+    overflow-wrap: anywhere;
   }
 
   .rc-sub {
     font-size: 0.68rem;
     color: var(--text-muted);
+    overflow-wrap: anywhere;
   }
 
   .rc-amt {
     white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* COMPOSER */
@@ -2257,17 +2276,17 @@
     }
 
     .msg-avatar {
-      width: 24px;
-      height: 24px;
-      border-radius: 7px;
+      display: none;
     }
 
     .msg-content-col {
-      max-width: calc(100% - 32px);
+      max-width: 100%;
+      width: 100%;
     }
 
     .msg-user .msg-content-col {
-      max-width: 90%;
+      max-width: 92%;
+      width: auto;
     }
 
     .msg-bubble {
@@ -2276,7 +2295,16 @@
     }
 
     .rich-card {
-      padding: 0.72rem;
+      padding: 0.7rem;
+    }
+
+    .draft-actions,
+    .report-actions {
+      gap: 0.38rem;
+    }
+
+    .committed-ref {
+      width: 100%;
     }
 
     .impact-row {
@@ -2293,8 +2321,9 @@
     }
 
     .impact-math {
-      font-size: 0.72rem;
-      gap: 0.25rem;
+      font-size: 0.71rem;
+      gap: 0.22rem;
+      max-width: 100%;
     }
 
     .inline-edit-grid {
@@ -2303,21 +2332,41 @@
 
     .report-kpi-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.4rem;
+    }
+
+    .rk-val {
+      font-size: 0.8rem;
+    }
+
+    .report-mini-table {
+      font-size: 0.7rem;
+    }
+
+    .report-mini-table th,
+    .report-mini-table td {
+      padding: 0.36rem 0.38rem;
     }
 
     .ai-composer-footer {
-      padding: 0.45rem 0.6rem 0.6rem 0.6rem;
+      padding: 0.45rem 0.55rem 0.6rem 0.55rem;
     }
 
     .composer-input {
       height: 40px;
       font-size: 16px;
-      padding: 0 0.75rem;
+      padding: 0 0.7rem;
     }
 
     .voice-btn, .send-btn {
       width: 40px;
       height: 40px;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .report-kpi-grid {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 

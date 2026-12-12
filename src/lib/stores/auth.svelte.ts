@@ -222,87 +222,78 @@ class AuthStore {
   }
 
   /**
-   * Inisialisasi autentikasi saat aplikasi dimuat & verifikasi ke backend
+   * Inisialisasi autentikasi saat aplikasi dimuat:
+   * - Muat sesi lokal secara sinkron agar refresh langsung tampil tanpa layar loading mengganggu
+   * - Verifikasi token ke server tetap berjalan diam-diam di latar belakang
    */
   async init() {
     if (!browser || this.isInitialized) return;
 
-    try {
-      const session = this.readSession();
-      if (!session) {
-        this.user = null;
-        this.token = null;
-        this.expiresAt = null;
-        this.isInitialized = true;
-        return;
-      }
+    const session = this.readSession();
+    if (!session) {
+      this.user = null;
+      this.token = null;
+      this.expiresAt = null;
+      this.isInitialized = true;
+      return;
+    }
 
-      const now = Date.now();
-      // 1. Cek apakah sesi lokal sudah melewati batas waktu kadaluarsa
-      if (session.expiresAt && now > session.expiresAt) {
-        console.warn("Sesi lokal telah kedaluwarsa. Role:", session.user.role, "Expired at:", new Date(session.expiresAt), "Now:", new Date(now));
+    const now = Date.now();
+    // 1. Cek apakah sesi lokal sudah melewati batas waktu kadaluarsa
+    if (session.expiresAt && now > session.expiresAt) {
+      this.clearSession();
+      this.user = null;
+      this.token = null;
+      this.expiresAt = null;
+      this.isInitialized = true;
+      return;
+    }
+
+    // 2. Aktifkan sesi lokal langsung (non-blocking UX)
+    this.user = session.user;
+    this.token = session.token;
+    this.expiresAt =
+      session.user.role === "owner"
+        ? session.expiresAt
+        : this.calculateSessionExpiry(session.user.role);
+    this.startIdleTimer();
+    this.startSessionExpiryTimer();
+    this.isInitialized = true;
+
+    // 3. Verifikasi token diam-diam di background
+    void this.verifySessionInBackground(session);
+  }
+
+  private async verifySessionInBackground(session: SessionInfo) {
+    this.isVerifying = true;
+    try {
+      const res = await api.api.v1.auth.me.get({
+        headers: {
+          authorization: `Bearer ${session.token}`
+        }
+      });
+
+      if (res.data?.success && res.data.data) {
+        this.user = res.data.data;
+        if (res.data.session?.expiresAt) {
+          this.expiresAt = res.data.session.expiresAt;
+        }
+        this.saveSession(this.user, session.token, this.expiresAt || session.expiresAt, session.rememberMe);
+        this.startIdleTimer();
+        this.startSessionExpiryTimer();
+      } else {
+        this.stopIdleTimer();
+        this.stopSessionExpiryTimer();
         this.clearSession();
         this.user = null;
         this.token = null;
         this.expiresAt = null;
-        this.isInitialized = true;
-        return;
       }
-
-      // 2. Set state awal dari sesi lokal
-      this.user = session.user;
-      this.token = session.token;
-      
-      // For owner with long session (30 days), keep the original expiry
-      // For admin and kasir, recalculate to ensure correct daily/hourly limits
-      if (session.user.role === "owner") {
-        this.expiresAt = session.expiresAt;
-      } else {
-        // Recalculate expiry for admin (1 hour) and kasir (until midnight)
-        const recalculatedExpiry = this.calculateSessionExpiry(session.user.role);
-        this.expiresAt = recalculatedExpiry;
-      }
-      
-      this.isVerifying = true;
-
-      // 3. Verifikasi token ke backend server
-      try {
-        const res = await api.api.v1.auth.me.get({
-          headers: {
-            authorization: `Bearer ${session.token}`
-          }
-        });
-
-        if (res.data?.success && res.data.data) {
-          // Update data terbaru dari server
-          this.user = res.data.data;
-          if (res.data.session?.expiresAt) {
-            this.expiresAt = res.data.session.expiresAt;
-          }
-          // Perbarui data di storage
-          this.saveSession(this.user, this.token, this.expiresAt || session.expiresAt, session.rememberMe);
-          this.startIdleTimer();
-          this.startSessionExpiryTimer();
-        } else {
-          // Token ditolak server (misal sesi dihapus / user dihapus / backend restart tanpa persistensi)
-          console.warn("Backend menolak sesi:", res.error);
-          this.clearSession();
-          this.user = null;
-          this.token = null;
-          this.expiresAt = null;
-        }
-      } catch (err) {
-        // Jika server backend offline / network error sementara, jangan langsung logout jika waktu sesi lokal masih panjang
-        console.warn("Gagal verifikasi sesi ke backend (kemungkinan koneksi jaringan):", err);
-      }
-    } catch (e) {
-      console.error("Error inisialisasi sesi:", e);
-      this.clearSession();
-      this.user = null;
-      this.token = null;
+    } catch (err) {
+      // Abaikan error jaringan sementara jika sesi lokal masih berlaku
+      console.warn("Gagal verifikasi sesi di latar belakang:", err);
     } finally {
       this.isVerifying = false;
-      this.isInitialized = true;
     }
   }
 

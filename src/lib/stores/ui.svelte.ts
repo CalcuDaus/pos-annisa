@@ -9,12 +9,16 @@ export const ui = {
   },
   toggleSidebar() {
     isSidebarOpen = !isSidebarOpen;
+    if (isSidebarOpen) {
+      isAiDrawerOpen = false;
+    }
   },
   closeSidebar() {
     isSidebarOpen = false;
   },
   openSidebar() {
     isSidebarOpen = true;
+    isAiDrawerOpen = false;
   },
 
   get isAiDrawerOpen() {
@@ -22,12 +26,16 @@ export const ui = {
   },
   toggleAiDrawer() {
     isAiDrawerOpen = !isAiDrawerOpen;
-  },
-  openAiDrawer() {
-    isAiDrawerOpen = true;
+    if (isAiDrawerOpen) {
+      isSidebarOpen = false;
+    }
   },
   closeAiDrawer() {
     isAiDrawerOpen = false;
+  },
+  openAiDrawer() {
+    isAiDrawerOpen = true;
+    isSidebarOpen = false;
   },
 
   get dataVersion() {
