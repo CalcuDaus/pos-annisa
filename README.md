@@ -1,56 +1,30 @@
-# sv
+# POS-Annisa
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+Aplikasi **Point of Sale (POS) & Agen Keuangan Multi-Cabang** berbasis fullstack modern dengan biaya hosting **100% gratis** (Vercel + Turso Cloud, tanpa manual unpause).
 
-## Creating a project
+## Tech Stack
+- **Frontend & Fullstack Runtime:** SvelteKit + Svelte 5 (Runes) + PWA
+- **API Engine:** ElysiaJS (terintegrasi di SvelteKit `/api/[...slugs]/+server.ts`) + Eden Treaty
+- **Database:** Turso (`@libsql/client/http` — libSQL / SQLite Cloud, auto-wake otomatis)
+- **Keamanan Auth:** Password hashing `node:crypto` `scrypt` + `timingSafeEqual`, session tersimpan di database
 
-If you're seeing this, you've probably already done this step. Congrats!
+## Quick Start
 
-```sh
-# create a new project
-npx sv create my-app
+```bash
+# Install dependencies
+bun install
+
+# Jalankan development server (Frontend + API /api/v1/* di port 5173)
+bun run dev
+
+# Build production
+bun run build
+
+# Typecheck
+bun run check
+
+# Inisialisasi schema database Turso
+bun run db:init
 ```
 
-To recreate this project with the same configuration:
-
-```sh
-# recreate this project
-bun x sv@1.1.1 create --template minimal --types ts --install bun pos-annisa
-```
-
-## Adding features
-
-Add features to your project with `sv add`:
-
-```sh
-npx sv add
-```
-
-For example, to add Tailwind CSS:
-
-```sh
-npx sv add tailwindcss
-```
-
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
-
-## Building
-
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+Lihat panduan konfigurasi & deployment lengkap di [SETUP_GUIDE.md](./SETUP_GUIDE.md).

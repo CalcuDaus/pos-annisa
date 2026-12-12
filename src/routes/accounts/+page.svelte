@@ -1822,19 +1822,4 @@
     padding: 0.15rem 0.5rem;
     border-radius: 999px;
   }
-
-  .pulsing-icon {
-    animation: iconPulse 1s infinite alternate ease-in-out;
-  }
-
-  @keyframes iconPulse {
-    from {
-      transform: scale(0.9);
-      opacity: 0.7;
-    }
-    to {
-      transform: scale(1.15);
-      opacity: 1;
-    }
-  }
 </style>

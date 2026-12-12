@@ -276,12 +276,13 @@
       return;
     }
 
-    const confirmed = await confirmDialog(
-      "Hapus Akun Pengguna?",
-      `Yakin ingin menghapus akun ${u.name} (${u.role.toUpperCase()} - ${u.branch_name})? Pengguna ini tidak akan bisa login lagi.`,
-      "Hapus Akun",
-      "Batal"
-    );
+    const confirmed = await confirmDialog({
+      title: "Hapus Akun Pengguna?",
+      text: `Yakin ingin menghapus akun ${u.name} (${u.role.toUpperCase()} - ${u.branch_name})? Pengguna ini tidak akan bisa login lagi.`,
+      confirmText: "Hapus Akun",
+      cancelText: "Batal",
+      isDanger: true
+    });
 
     if (!confirmed) return;
 

@@ -36,7 +36,7 @@ vite.config.ts.timestamp-*
 AGENT.md
 CLAUDE.md
 .agent-mem/
-server/src/data/sessions.json
+server/src/data/
 *.db
 *.db-wal
 *.db-shm

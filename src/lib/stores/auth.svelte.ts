@@ -1,7 +1,8 @@
-import { browser } from "$app/environment";
 import { goto } from "$app/navigation";
 import { api, API_URL } from "$lib/api";
-import { alertSuccess, alertError, alertWarning } from "$lib/swal";
+import { alertSuccess, alertError } from "$lib/swal";
+
+const browser = typeof window !== "undefined";
 
 export interface User {
   id: string;
@@ -77,8 +78,6 @@ class AuthStore {
     
     const now = Date.now();
     const timeUntilExpiry = this.expiresAt - now;
-    
-    console.log("[Session Timer] Starting for role:", this.user.role, "Time until expiry:", Math.round(timeUntilExpiry / 1000 / 60), "minutes");
 
     // 1. Cek berkala setiap 30 detik (heartbeat interval)
     // Pendekatan ini aman dari integer overflow, tahan mode sleep/wake laptop, dan ramah baterai
@@ -258,7 +257,6 @@ class AuthStore {
       // For admin and kasir, recalculate to ensure correct daily/hourly limits
       if (session.user.role === "owner") {
         this.expiresAt = session.expiresAt;
-        console.log("Owner session restored. Expires at:", new Date(this.expiresAt), "Valid for:", Math.round((this.expiresAt - now) / 1000 / 60 / 60 / 24), "days");
       } else {
         // Recalculate expiry for admin (1 hour) and kasir (until midnight)
         const recalculatedExpiry = this.calculateSessionExpiry(session.user.role);
@@ -344,8 +342,6 @@ class AuthStore {
         
         // Calculate expiry based on user role
         this.expiresAt = this.calculateSessionExpiry(user.role);
-        
-        console.log("Login successful. Role:", user.role, "Expires at:", new Date(this.expiresAt), "Valid for:", Math.round((this.expiresAt - Date.now()) / 1000 / 60 / 60 / 24), "days");
 
         // Simpan sesi dengan strategi RememberMe
         this.saveSession(this.user, this.token, this.expiresAt, rememberMe);
@@ -356,7 +352,6 @@ class AuthStore {
               "pos_remember_login",
               JSON.stringify({
                 login: loginInput,
-                password: passwordInput,
                 rememberMe: true,
                 name: this.user?.name,
                 role: this.user?.role,

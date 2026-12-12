@@ -1,10 +1,10 @@
-import { checkDbHealth, getDatabaseConfig, getDb } from "../server/src/config/db";
+import { checkDbHealth, ensureDbSchema, getDatabaseConfig } from "../server/src/config/db";
 
 async function main() {
   const cfg = getDatabaseConfig();
   console.log(`Target database: ${cfg.url || "(not configured)"} (${cfg.isRemote ? "Turso Remote HTTP" : "Local SQLite"})`);
 
-  await getDb();
+  await ensureDbSchema();
   const health = await checkDbHealth();
   console.log("Health check:", JSON.stringify(health, null, 2));
 

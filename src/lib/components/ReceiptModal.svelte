@@ -1,15 +1,17 @@
 <script lang="ts">
   import { Printer, Check, X } from "lucide-svelte";
 
-  let { 
-    show = false, 
-    invoiceData = null, 
-    onClose = () => {} 
-  } = $props<{
-    show: boolean;
-    invoiceData: any;
-    onClose: () => void;
-  }>();
+  interface Props {
+    show?: boolean;
+    invoiceData?: any;
+    onClose?: () => void;
+  }
+
+  let {
+    show = false,
+    invoiceData = null,
+    onClose = () => {}
+  }: Props = $props();
 
   function printReceipt() {
     window.print();

@@ -305,7 +305,16 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_inventory_product_created ON inventory_logs(product_id, created_at DESC)`,
 ];
 
-async function runSchemaAndBootstrap(client: Client): Promise<void> {
+async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<void> {
+  if (!forceDdl) {
+    const existing = await client.execute(
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'branches', 'accounts')"
+    );
+    if (Number(existing.rows[0]?.cnt ?? 0) === 4) {
+      return;
+    }
+  }
+
   await client.execute("PRAGMA foreign_keys = ON");
   await client.batch(
     SCHEMA_STATEMENTS.map((sql): InStatement => ({ sql, args: [] })),
@@ -395,6 +404,12 @@ async function runSchemaAndBootstrap(client: Client): Promise<void> {
       args: ["Pelanggan Umum", "-", "Di Tempat"],
     });
   }
+}
+
+export async function ensureDbSchema(): Promise<void> {
+  const client = await getRawDb();
+  await runSchemaAndBootstrap(client, true);
+  initializedPromise = Promise.resolve();
 }
 
 export async function getDb(): Promise<Client> {

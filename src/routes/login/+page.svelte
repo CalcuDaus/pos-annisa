@@ -4,18 +4,10 @@
   import {
     Lock,
     Mail,
-    Sparkles,
     Eye,
     EyeOff,
     ArrowRight,
-    CheckCircle2,
-    Building2,
-    Shield,
-    Crown,
-    ShoppingCart,
-    Store,
     UserCheck,
-    X,
     RotateCcw,
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
@@ -35,43 +27,6 @@
       goto("/");
     }
   });
-
-  // Preset chips for quick fill into the form
-  const quickFillPresets = [
-    {
-      label: "Owner",
-      login: "owner",
-      pass: "password",
-      icon: Crown,
-      color: "var(--palette-coral)",
-    },
-    {
-      label: "Admin Toko 1",
-      login: "Praja",
-      pass: "12345",
-      icon: Shield,
-      color: "var(--palette-peach)",
-    },
-    {
-      label: "Kasir Toko 1",
-      login: "prajakasir@gmail.com",
-      pass: "password",
-      icon: ShoppingCart,
-      color: "#10b981",
-    },
-    {
-      label: "Kasir Toko 2",
-      login: "daus",
-      pass: "password",
-      icon: Store,
-      color: "#3b82f6",
-    },
-  ];
-
-  function applyPreset(preset: (typeof quickFillPresets)[0]) {
-    loginInput = preset.login;
-    passwordInput = preset.pass;
-  }
 
   function clearRemembered() {
     auth.clearRemembered();
@@ -95,18 +50,12 @@
     theme.init();
     auth.init();
 
-    // Load remembered credentials if any
+    // Load remembered username/email if any (never stores plaintext password)
     const saved = auth.getRemembered();
     if (saved) {
       remembered = saved;
       loginInput = saved.login || "";
-      passwordInput = saved.password || "";
       rememberMe = saved.rememberMe ?? false;
-    } else {
-      // Default form preset untuk uji coba cepat
-      loginInput = "owner";
-      passwordInput = "password";
-      rememberMe = false;
     }
   });
 </script>
@@ -158,13 +107,7 @@
               {/if}
             </div>
             <p class="remembered-text">
-              {#if remembered.password}
-                Kredensial tersimpan. Tinggal klik <strong
-                  >Masuk Sekarang</strong
-                >.
-              {:else}
-                Akun tersimpan. Silakan masukkan password Anda.
-              {/if}
+              Akun tersimpan. Silakan masukkan password Anda.
             </p>
           </div>
           <button
@@ -628,53 +571,6 @@
     to {
       transform: rotate(360deg);
     }
-  }
-
-  /* Preset Chips */
-  .presets-section {
-    margin-top: 1.75rem;
-    padding-top: 1.25rem;
-    border-top: 1px solid var(--border-color);
-  }
-
-  .presets-divider {
-    text-align: center;
-    margin-bottom: 0.85rem;
-  }
-
-  .presets-divider span {
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-
-  .preset-chips-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 0.5rem;
-  }
-
-  .preset-chip {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    padding: 0.45rem 0.65rem;
-    border-radius: var(--radius-sm);
-    background: var(--bg-hover);
-    border: 1px solid var(--border-color);
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--text-main);
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .preset-chip:hover {
-    background: var(--card-bg);
-    border-color: var(--palette-coral);
-    transform: translateY(-1px);
   }
 
   .login-footer {

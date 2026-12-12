@@ -11,6 +11,32 @@ interface SimpleAccount {
 }
 
 export const dashboardModule = new Elysia({ prefix: "/dashboard" })
+  .get("/balance", async ({ query }) => {
+    try {
+      const branchId = query.branchId || "all";
+      if (!isDbConfigured()) {
+        return { success: true, data: { totalMoney: 0 } };
+      }
+
+      const db = await getDb();
+      const res =
+        branchId !== "all"
+          ? await db.execute({
+              sql: "SELECT COALESCE(SUM(balance), 0) AS total_money FROM accounts WHERE is_active = 1 AND (branch_id = ? OR branch_id = 'all')",
+              args: [branchId],
+            })
+          : await db.execute("SELECT COALESCE(SUM(balance), 0) AS total_money FROM accounts WHERE is_active = 1");
+
+      return {
+        success: true,
+        data: {
+          totalMoney: toNum(res.rows[0]?.total_money),
+        },
+      };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  })
   .get("/summary", async ({ query }) => {
     try {
       const branchId = query.branchId || "all";

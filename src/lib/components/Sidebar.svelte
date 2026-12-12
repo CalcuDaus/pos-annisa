@@ -24,11 +24,23 @@
   import { branch } from "$lib/stores/branch.svelte";
   import { ui } from "$lib/stores/ui.svelte";
 
-  let menuSections = $derived.by(() => {
+  interface MenuItem {
+    label: string;
+    href: string;
+    icon: any;
+    badge?: string;
+  }
+
+  interface MenuSection {
+    title: string;
+    items: MenuItem[];
+  }
+
+  let menuSections = $derived.by((): MenuSection[] => {
     const role = auth.user?.role || "kasir";
 
     // 1. Menu Utama
-    const mainItems: Array<{ label: string; href: string; icon: any; badge?: string }> = [
+    const mainItems: MenuItem[] = [
       { label: "Dashboard", href: "/", icon: LayoutDashboard }
     ];
     if (role === "owner" || role === "admin") {
@@ -39,7 +51,7 @@
     }
 
     // 2. Operasional Kasir
-    const operationalItems = [
+    const operationalItems: MenuItem[] = [
       { label: "Kasir POS", href: "/pos", icon: ShoppingCart, badge: "F1" },
       { label: "Tukar Saldo & Jasa Agen", href: "/exchanges", icon: ArrowLeftRight },
       { label: "Transfer Kas", href: "/transfers", icon: Send },
@@ -47,12 +59,12 @@
     ];
 
     // 3. Piutang & Titipan
-    const debtItems = [
+    const debtItems: MenuItem[] = [
       { label: "Hutang Pelanggan", href: "/debts", icon: CreditCard },
       { label: "Titipan Uang", href: "/deposits", icon: PiggyBank },
     ];
 
-    const sections = [
+    const sections: MenuSection[] = [
       { title: "Menu Utama", items: mainItems },
       { title: "Operasional Kasir", items: operationalItems },
       { title: "Piutang & Titipan", items: debtItems },

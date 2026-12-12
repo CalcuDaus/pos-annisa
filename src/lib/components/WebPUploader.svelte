@@ -13,16 +13,7 @@
   } from "lucide-svelte";
   import { optimizeImageToWebP, formatBytes, type ImageOptimizationResult } from "$lib/utils/imageOptimizer";
 
-  let { 
-    value = $bindable(""),
-    label = "Upload & Konversi Otomatis ke WebP",
-    sublabel = "Drag & drop file gambar atau klik untuk memilih (PNG, JPG, SVG, GIF)",
-    maxWidth = 800,
-    maxHeight = 800,
-    quality = 0.82,
-    compact = false,
-    onOptimized = (res: ImageOptimizationResult) => {}
-  } = $props<{
+  interface Props {
     value?: string;
     label?: string;
     sublabel?: string;
@@ -31,7 +22,18 @@
     quality?: number;
     compact?: boolean;
     onOptimized?: (res: ImageOptimizationResult) => void;
-  }>();
+  }
+
+  let {
+    value = $bindable(""),
+    label = "Upload & Konversi Otomatis ke WebP",
+    sublabel = "Drag & drop file gambar atau klik untuk memilih (PNG, JPG, SVG, GIF)",
+    maxWidth = 800,
+    maxHeight = 800,
+    quality = 0.82,
+    compact = false,
+    onOptimized = (_res: ImageOptimizationResult) => {}
+  }: Props = $props();
 
   let isDragging = $state(false);
   let isConverting = $state(false);

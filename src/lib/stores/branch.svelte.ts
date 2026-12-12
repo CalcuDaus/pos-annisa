@@ -1,7 +1,8 @@
-import { browser } from "$app/environment";
 import { api } from "$lib/api";
 import { auth } from "./auth.svelte";
 import { alertSuccess, alertError } from "$lib/swal";
+
+const browser = typeof window !== "undefined";
 
 export interface Branch {
   id: string;

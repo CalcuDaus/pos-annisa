@@ -12,7 +12,7 @@
   async function loadBalance() {
     try {
       const queryParam = branch.activeBranchId ? { branchId: branch.activeBranchId } : undefined;
-      const res = await (api.api.v1.dashboard.summary as any).get({ query: queryParam });
+      const res = await (api.api.v1.dashboard.balance as any).get({ query: queryParam });
       if (res.data && res.data.success && res.data.data) {
         totalBalance = new Intl.NumberFormat("id-ID", {
           style: "currency",
@@ -20,8 +20,10 @@
           maximumFractionDigits: 0
         }).format(res.data.data.totalMoney);
       }
-    } catch (e) {
-      totalBalance = "Rp 19.500.000";
+    } catch {
+      if (totalBalance === "Memuat...") {
+        totalBalance = "Rp 0";
+      }
     }
   }
 
