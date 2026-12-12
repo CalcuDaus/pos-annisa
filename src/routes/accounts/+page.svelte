@@ -78,53 +78,19 @@
   let accountMutations = $state<any[]>([]);
   let loadingMutations = $state(false);
 
-  // Preset Bank & Wallet Logos for 1-click selection
+  // Preset Bank & Wallet Logos (Hosted locally in /bank-icons for 100% uptime & PWA speed)
   const PRESET_LOGOS = [
-    {
-      name: "Kas Tunai",
-      url: "https://cdn-icons-png.flaticon.com/512/2488/2488749.png",
-      label: "Laci Kas",
-    },
-    {
-      name: "SeaBank",
-      url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/SeaBank_Logo.png",
-      label: "SeaBank",
-    },
-    {
-      name: "BCA",
-      url: "https://upload.wikimedia.org/wikipedia/commons/5/5c/Bank_Central_Asia.svg",
-      label: "BCA",
-    },
-    {
-      name: "BRI",
-      url: "https://upload.wikimedia.org/wikipedia/commons/6/68/BANK_BRI_logo.svg",
-      label: "BRI",
-    },
-    {
-      name: "Mandiri",
-      url: "https://upload.wikimedia.org/wikipedia/commons/a/ad/Bank_Mandiri_logo_2016.svg",
-      label: "Mandiri",
-    },
-    {
-      name: "BNI",
-      url: "https://upload.wikimedia.org/wikipedia/id/5/55/BNI_logo.svg",
-      label: "BNI",
-    },
-    {
-      name: "DANA",
-      url: "https://upload.wikimedia.org/wikipedia/commons/7/72/Logo_dana_blue.svg",
-      label: "DANA",
-    },
-    {
-      name: "GoPay",
-      url: "https://upload.wikimedia.org/wikipedia/commons/8/86/Gopay_logo.svg",
-      label: "GoPay",
-    },
-    {
-      name: "OVO",
-      url: "https://upload.wikimedia.org/wikipedia/commons/e/eb/Logo_ovo_purple.svg",
-      label: "OVO",
-    },
+    { name: "Kas Tunai", url: "/bank-icons/kas.svg", label: "Laci Kas" },
+    { name: "BNI", url: "/bank-icons/bni.svg", label: "BNI" },
+    { name: "Mandiri", url: "/bank-icons/mandiri.svg", label: "Mandiri" },
+    { name: "BRI", url: "/bank-icons/bri.svg", label: "BRI" },
+    { name: "BCA", url: "/bank-icons/bca.svg", label: "BCA" },
+    { name: "SeaBank", url: "/bank-icons/seabank.svg", label: "SeaBank" },
+    { name: "Superbank", url: "/bank-icons/superbank.svg", label: "Superbank" },
+    { name: "GoPay", url: "/bank-icons/gopay.svg", label: "GoPay" },
+    { name: "DANA", url: "/bank-icons/dana.svg", label: "DANA" },
+    { name: "DANA Bisnis", url: "/bank-icons/dana-bisnis.svg", label: "DANA Bisnis" },
+    { name: "OVO", url: "/bank-icons/ovo.svg", label: "OVO" },
   ];
 
   function formatRp(val: number) {
@@ -158,6 +124,7 @@
     }
     if (
       lower.includes("seabank") ||
+      lower.includes("superbank") ||
       lower.includes("jago") ||
       lower.includes("neo") ||
       lower.includes("blu")

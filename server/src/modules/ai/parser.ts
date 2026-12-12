@@ -508,13 +508,13 @@ export function parseIndonesianPosIntent(
 
   // 9. Agency Exchange: Cash to Digital (Orang Beli Saldo / Topup / Setor Tunai / Transfer ke Orang)
   const isBeliSaldo =
-    /\b(?:beli\s+(?:dana|saldo|gopay|ovo|shopeepay|spay|linkaja|pulsa|e-?wallet|tf|transfer)|orang\s+beli|pelanggan\s+beli|isi\s+(?:dana|saldo|gopay|ovo|shopeepay)|top\s*up|setor\s+tunai|kirim\s+(?:dana|saldo|uang)|tf\s+(?:ke\s+orang|pelanggan|dana|bca|bri|bni|mandiri|seabank)|cash_to_digital)\b/i.test(
+    /\b(?:beli\s+(?:dana|saldo|gopay|ovo|shopeepay|spay|linkaja|pulsa|e-?wallet|tf|transfer)|orang\s+beli|pelanggan\s+beli|isi\s+(?:dana|saldo|gopay|ovo|shopeepay)|top\s*up|setor\s+tunai|kirim\s+(?:dana|saldo|uang)|tf\s+(?:ke\s+orang|pelanggan|dana|bca|bri|bni|mandiri|seabank|superbank)|cash_to_digital)\b/i.test(
       lower
     ) ||
     // Implicit konter shortcut: mentions a digital account (e.g. "dana julia") + money + ("untung"/"admin"/"cash")
     (Boolean(matchAccountInText(text, accounts, { preferDigital: true })) &&
       tokens.length > 0 &&
-      /\b(?:dana|gopay|ovo|shopeepay|seabank|bri|bca|bni|mandiri|untung|admin|fee|beli|isi|kirim|cash|tunai)\b/i.test(
+      /\b(?:dana|gopay|ovo|shopeepay|seabank|superbank|bri|bca|bni|mandiri|untung|admin|fee|beli|isi|kirim|cash|tunai)\b/i.test(
         lower
       ));
 
