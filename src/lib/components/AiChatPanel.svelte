@@ -707,7 +707,15 @@
           <div class="msg-content-col">
             <div class="msg-bubble" class:bubble-user={msg.role === "user"} class:bubble-assistant={msg.role === "assistant"}>
               <div class="msg-text">{@html renderRichText(msg.content)}</div>
-              <span class="msg-time">{formatClock(msg.created_at)}</span>
+              <div class="msg-meta-footer">
+                {#if msg.role === "assistant" && msg.payload?.engine === "llm"}
+                  <span class="msg-engine-tag">⚡ {msg.payload.modelUsed || "LLM"}</span>
+                {/if}
+                <span class="msg-time">{formatClock(msg.created_at)}</span>
+              </div>
+              {#if msg.payload?.llmWarning && msg.payload?.kind !== "error"}
+                <div class="msg-llm-warn">⚠️ {msg.payload.llmWarning} (dialihkan ke AI Built-in)</div>
+              {/if}
             </div>
 
             <!-- 1. CLARIFICATION CARD -->
@@ -1662,11 +1670,35 @@
     font-size: 0.78rem;
   }
 
+  .msg-meta-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.45rem;
+    margin-top: 0.25rem;
+  }
+
+  .msg-engine-tag {
+    font-size: 0.6rem;
+    font-weight: 700;
+    color: var(--success);
+    opacity: 0.85;
+  }
+
+  .msg-llm-warn {
+    margin-top: 0.35rem;
+    padding: 0.3rem 0.5rem;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.12);
+    color: #d97706;
+    font-size: 0.68rem;
+    line-height: 1.35;
+  }
+
   .msg-time {
     display: block;
     font-size: 0.63rem;
     opacity: 0.72;
-    margin-top: 0.25rem;
     text-align: right;
   }
 

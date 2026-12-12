@@ -121,10 +121,13 @@ export interface ParsedIntentResult {
   intent:
     | AiTransactionKind
     | "report"
+    | "chat"
     | "help"
     | "unknown";
   confidence: number;
   engine: "builtin" | "llm";
+  modelUsed?: string;
+  reply?: string | null;
   principalAmount?: number | null;
   adminFee?: number | null;
   feeExplicit?: boolean;
@@ -146,8 +149,10 @@ export interface ParsedIntentResult {
 }
 
 export interface AiMessagePayload {
-  kind: "draft" | "report" | "clarify" | "help" | "error";
+  kind: "draft" | "report" | "clarify" | "chat" | "help" | "error";
   engine?: "builtin" | "llm";
+  modelUsed?: string;
+  llmWarning?: string;
   draft?: TransactionDraft;
   report?: FinancialReportPayload;
   clarify?: ClarificationPayload;

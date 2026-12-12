@@ -39,6 +39,8 @@
   let aiHasKey = $state(false);
   let aiAutoConfirm = $state(false);
   let savingAi = $state(false);
+  let testingAi = $state(false);
+  let aiTestResult = $state<{ ok: boolean; text: string } | null>(null);
 
   // PWA Install state handled globally via $lib/stores/pwa.svelte.ts
   let isInstallingPwa = $state(false);
@@ -165,11 +167,12 @@
 
   function handleProviderPreset(nextProvider: "builtin" | "gemini" | "groq" | "openai_compatible") {
     aiProvider = nextProvider;
+    aiTestResult = null;
     if (nextProvider === "builtin") {
       aiModel = "pos-annisa-nlp-v2";
       aiBaseUrl = "";
     } else if (nextProvider === "gemini") {
-      aiModel = "gemini-2.5-flash";
+      aiModel = "gemini-3.5-flash-lite";
       aiBaseUrl = "";
     } else if (nextProvider === "groq") {
       aiModel = "llama-3.3-70b-versatile";
@@ -177,6 +180,44 @@
     } else {
       aiModel = "gpt-4o-mini";
       aiBaseUrl = "https://api.openai.com/v1";
+    }
+  }
+
+  async function handleTestAiConnection() {
+    testingAi = true;
+    aiTestResult = null;
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`${API_URL}/api/v1/ai/test`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          provider: aiProvider,
+          model: aiModel,
+          baseUrl: aiBaseUrl,
+          apiKey: aiApiKeyInput.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (json?.success && json.data) {
+        if (json.data.model) aiModel = json.data.model;
+        aiTestResult = {
+          ok: true,
+          text: `Terhubung ke ${json.data.model} (${json.data.latencyMs}ms): "${json.data.reply}"`,
+        };
+      } else {
+        aiTestResult = {
+          ok: false,
+          text: json?.error?.message || json?.data?.error || "Koneksi gagal.",
+        };
+      }
+    } catch (err: any) {
+      aiTestResult = { ok: false, text: err.message || "Gagal menghubungi server." };
+    } finally {
+      testingAi = false;
     }
   }
 
@@ -525,7 +566,16 @@
             {#if aiProvider !== "builtin"}
               <div class="form-group">
                 <label for="ai-model" class="form-label">Nama Model</label>
-                <input id="ai-model" type="text" bind:value={aiModel} class="input font-mono" placeholder="gemini-2.5-flash" />
+                {#if aiProvider === "gemini"}
+                  <select id="ai-model" bind:value={aiModel} class="select font-mono">
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Direkomendasikan • Tercepat & Gratis)</option>
+                    <option value="gemini-flash-lite-latest">gemini-flash-lite-latest (Auto-Latest Lite)</option>
+                    <option value="gemini-3.5-flash">gemini-3.5-flash (Lebih Cerdas)</option>
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                  </select>
+                {:else}
+                  <input id="ai-model" type="text" bind:value={aiModel} class="input font-mono" placeholder="llama-3.3-70b-versatile" />
+                {/if}
               </div>
 
               {#if aiProvider === "groq" || aiProvider === "openai_compatible"}
@@ -554,10 +604,31 @@
               <span>Aktifkan mode <strong>Auto-Simpan</strong> secara default (tetap ada tombol Batalkan/VOID 1-klik)</span>
             </label>
 
-            <button type="submit" class="btn btn-primary" disabled={savingAi}>
-              <Save size={15} />
-              {savingAi ? "Menyimpan..." : "Simpan Pengaturan AI"}
-            </button>
+            {#if aiTestResult}
+              <div
+                style="padding: 0.65rem 0.8rem; border-radius: 10px; font-size: 0.78rem; line-height: 1.45; border: 1px solid {aiTestResult.ok ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'}; background: {aiTestResult.ok ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)'}; color: {aiTestResult.ok ? 'var(--success)' : 'var(--danger)'};"
+              >
+                {aiTestResult.ok ? "✅ " : "❌ "}{aiTestResult.text}
+              </div>
+            {/if}
+
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <button type="submit" class="btn btn-primary" style="flex: 1;" disabled={savingAi}>
+                <Save size={15} />
+                {savingAi ? "Menyimpan..." : "Simpan Pengaturan AI"}
+              </button>
+              {#if aiProvider !== "builtin"}
+                <button
+                  type="button"
+                  class="btn btn-outline"
+                  disabled={testingAi}
+                  onclick={handleTestAiConnection}
+                >
+                  <RefreshCw size={15} class={testingAi ? "spinning" : ""} />
+                  {testingAi ? "Menguji..." : "Uji Koneksi API"}
+                </button>
+              {/if}
+            </div>
           </form>
         </div>
       {/if}

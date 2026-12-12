@@ -12,7 +12,7 @@ import {
 import { executeExchangeTransaction, voidExchangeTransaction } from "../exchanges";
 import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
 import { parseIndonesianPosIntent } from "./parser";
-import { getAiRuntimeConfig, parseWithExternalLlm, saveAiRuntimeConfig } from "./llm";
+import { getAiRuntimeConfig, parseWithExternalLlm, saveAiRuntimeConfig, testExternalLlmConnection } from "./llm";
 import { buildDraftFromParsedIntent, buildVerifiedTransactionDraft } from "./drafts";
 import { generateFinancialReport } from "./reports";
 import type {
@@ -499,21 +499,86 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           payload: null,
         });
 
-        // 1. Parse via built-in Indonesian POS parser first (instant, deterministic)
+        // Deterministic built-in parse (fast, always available as fallback)
         const builtinParsed = parseIndonesianPosIntent(messageText, accounts, branches, pendingSlot);
-
-        // 2. If external LLM is configured and builtin confidence is low (or not a follow-up directive), consult LLM
         let parsed = builtinParsed;
-        if (
-          config.provider !== "builtin" &&
-          config.hasApiKey &&
-          messageText !== "__use_fee_as_principal__" &&
-          builtinParsed.confidence < 0.85
-        ) {
-          const llmParsed = await parseWithExternalLlm(messageText, accounts, branches, config, pendingSlot);
-          if (llmParsed && llmParsed.intent !== "unknown") {
-            parsed = llmParsed;
+        let llmError: string | undefined;
+
+        // When external LLM (Gemini / Groq / OpenAI) IS configured, let it act as the full AI Brain!
+        if (config.provider !== "builtin" && config.hasApiKey && messageText !== "__use_fee_as_principal__") {
+          const db = await getDb();
+          const [recentHistRes, todayRpt] = await Promise.all([
+            db.execute({
+              sql: `SELECT role, content FROM ai_chat_messages
+                    WHERE session_id = ? AND id < ?
+                    ORDER BY id DESC LIMIT 6`,
+              args: [sessionId, userMsgRow.id],
+            }),
+            generateFinancialReport({ reportType: "summary", period: "today", branchId: effectiveBranchId }).catch(
+              () => null
+            ),
+          ]);
+
+          const recentHistory = recentHistRes.rows
+            .slice()
+            .reverse()
+            .map((r) => ({
+              role: (toStr(r.role) === "user" ? "user" : "assistant") as "user" | "assistant",
+              content: toStr(r.content),
+            }));
+
+          const activeBranchObj = branches.find((b) => b.id === effectiveBranchId);
+          const scopedActiveAccounts = accounts.filter(
+            (a) =>
+              a.is_active &&
+              (effectiveBranchId === "all" || a.branch_id === effectiveBranchId || a.branch_id === "all")
+          );
+          const liveTotalBalance = scopedActiveAccounts.reduce((s, a) => s + a.balance, 0);
+
+          const llmRes = await parseWithExternalLlm(
+            messageText,
+            accounts,
+            branches,
+            config,
+            pendingSlot,
+            {
+              userName: user?.name || "Pengguna",
+              userRole: user?.role || "kasir",
+              activeBranchLabel: activeBranchObj ? activeBranchObj.name : "Semua Cabang (Konsolidasi)",
+              totalBalance: liveTotalBalance,
+              todayProfit: todayRpt?.kpis.find((k) => k.label === "Laba Bersih")?.value,
+              todayExpenses: todayRpt?.kpis.find((k) => k.label === "Total Pengeluaran")?.value,
+              auditSummaryText: todayRpt?.auditStatus?.message,
+              recentHistory,
+            }
+          );
+
+          if (llmRes.parsed) {
+            parsed = llmRes.parsed;
+          } else if (llmRes.error) {
+            llmError = llmRes.error;
           }
+        }
+
+        // CASE 0: Free-form Conversational Reply from Gemini / External LLM!
+        if (parsed.intent === "chat") {
+          const assistantContent =
+            parsed.reply ||
+            "Halo! Koneksi AI aktif. Anda bisa langsung ketik transaksi, tanya laporan keuangan, atau berdiskusi tentang bisnis toko di sini.";
+          const payload: AiMessagePayload = {
+            kind: "chat",
+            engine: parsed.engine,
+            modelUsed: parsed.modelUsed,
+          };
+          const assistantMsgRow = await persistChatMessage({
+            sessionId,
+            userId: user?.id ?? null,
+            branchId: effectiveBranchId,
+            role: "assistant",
+            content: assistantContent,
+            payload,
+          });
+          return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
         }
 
         // CASE A: Help / Greeting / Cancelled
@@ -521,11 +586,14 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           const isCancelled = parsed.note === "CANCELLED";
           const assistantContent = isCancelled
             ? "Oke, pencatatan sebelumnya dibatalkan. Silakan ketik transaksi atau laporan baru kapan saja!"
-            : "Halo! Saya **Asisten AI Kasir POS-Annisa**. Ketik transaksi dengan bahasa sehari-hari atau minta laporan keuangan langsung di sini — semua mutasi dihitung **otomatis double-entry (Selisih Rp 0)**.";
+            : parsed.reply ||
+              "Halo! Saya **Asisten AI Kasir POS-Annisa**. Ketik transaksi dengan bahasa sehari-hari atau minta laporan keuangan langsung di sini — semua mutasi dihitung **otomatis double-entry (Selisih Rp 0)**.";
 
           const payload: AiMessagePayload = {
             kind: "help",
             engine: parsed.engine,
+            modelUsed: parsed.modelUsed,
+            llmWarning: llmError,
             quickPrompts: DEFAULT_QUICK_PROMPTS,
           };
           const assistantMsgRow = await persistChatMessage({
@@ -553,10 +621,14 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             accountHint: parsed.accountHint,
           });
 
-          const assistantContent = `Berikut **${report.title}** untuk **${report.branchLabel}** (${report.periodLabel}). ${report.auditStatus.isBalanced ? "✅ Status audit: **Selisih Rp 0**." : "⚠️ " + report.auditStatus.message}`;
+          const assistantContent = parsed.reply
+            ? `${parsed.reply}\n\n${report.auditStatus.isBalanced ? "✅ Status audit: **Selisih Rp 0**." : "⚠️ " + report.auditStatus.message}`
+            : `Berikut **${report.title}** untuk **${report.branchLabel}** (${report.periodLabel}). ${report.auditStatus.isBalanced ? "✅ Status audit: **Selisih Rp 0**." : "⚠️ " + report.auditStatus.message}`;
           const payload: AiMessagePayload = {
             kind: "report",
             engine: parsed.engine,
+            modelUsed: parsed.modelUsed,
+            llmWarning: llmError,
             report,
           };
           const assistantMsgRow = await persistChatMessage({
@@ -570,13 +642,15 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
         }
 
-        // CASE C: Unknown intent
+        // CASE C: Unknown intent (surface actual LLM error if Gemini/Groq failed!)
         if (parsed.intent === "unknown") {
-          const assistantContent =
-            "Maaf, saya belum yakin dengan maksud perintah tersebut agar tidak salah catat atau menimbulkan selisih. Coba ketik seperti contoh berikut:";
+          const assistantContent = llmError
+            ? `⚠️ **Koneksi ${config.provider.toUpperCase()} terkendala:** ${llmError}\n\nPeriksa API Key / Model di menu **Pengaturan → Asisten AI** atau gunakan perintah transaksi cepat di bawah:`
+            : "Maaf, saya belum yakin dengan maksud perintah tersebut agar tidak salah catat atau menimbulkan selisih. Coba ketik seperti contoh berikut:";
           const payload: AiMessagePayload = {
-            kind: "help",
+            kind: llmError ? "error" : "help",
             engine: parsed.engine,
+            llmWarning: llmError,
             quickPrompts: DEFAULT_QUICK_PROMPTS,
           };
           const assistantMsgRow = await persistChatMessage({
@@ -662,6 +736,8 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         const payload: AiMessagePayload = {
           kind: "draft",
           engine: parsed.engine,
+          modelUsed: parsed.modelUsed,
+          llmWarning: llmError,
           draft,
         };
         const assistantMsgRow = await persistChatMessage({
@@ -924,5 +1000,45 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         clearApiKey: t.Optional(t.Boolean()),
         autoConfirm: t.Optional(t.Boolean()),
       }),
+    }
+  )
+  .post(
+    "/test",
+    async ({ body, headers }) => {
+      try {
+        const user = await resolveRequestUser(headers);
+        if (!user || user.role !== "owner") {
+          return {
+            success: false,
+            error: { code: "FORBIDDEN", message: "Hanya akun Owner yang dapat menguji koneksi API AI." },
+          };
+        }
+        const testRes = await testExternalLlmConnection({
+          provider: body?.provider,
+          model: body?.model,
+          baseUrl: body?.baseUrl,
+          apiKey: body?.apiKey,
+        });
+        return { success: testRes.success, data: testRes, error: testRes.error ? { code: "LLM_ERROR", message: testRes.error } : undefined };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Optional(
+        t.Object({
+          provider: t.Optional(
+            t.Union([
+              t.Literal("builtin"),
+              t.Literal("gemini"),
+              t.Literal("groq"),
+              t.Literal("openai_compatible"),
+            ])
+          ),
+          model: t.Optional(t.String()),
+          baseUrl: t.Optional(t.String()),
+          apiKey: t.Optional(t.String()),
+        })
+      ),
     }
   );
