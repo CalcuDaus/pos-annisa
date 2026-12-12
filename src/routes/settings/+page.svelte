@@ -18,7 +18,8 @@
     Sparkles
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
-  import { alertSuccess, alertError, alertWarning } from "$lib/swal";
+  import { pwa } from "$lib/stores/pwa.svelte";
+  import { alertSuccess, alertError, Swal } from "$lib/swal";
   import { api, API_URL, getStoredToken } from "$lib/api";
 
   let currentPassword = $state("");
@@ -39,17 +40,8 @@
   let aiAutoConfirm = $state(false);
   let savingAi = $state(false);
 
-  // PWA Install
-  let deferredPrompt = $state<any>(null);
-  let isInstallable = $state(false);
-  let isInstalled = $state(false);
-
-  $effect(() => {
-    // Check if app is already installed
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-      isInstalled = true;
-    }
-  });
+  // PWA Install state handled globally via $lib/stores/pwa.svelte.ts
+  let isInstallingPwa = $state(false);
 
   async function handleChangePassword(e: Event) {
     e.preventDefault();
@@ -97,21 +89,57 @@
   }
 
   async function handleInstallPWA() {
-    if (!deferredPrompt) {
-      alertWarning("Tidak Dapat Install", "Aplikasi sudah terinstall atau browser tidak mendukung PWA");
-      return;
+    isInstallingPwa = true;
+    try {
+      const outcome = await pwa.triggerInstall();
+      if (outcome === "accepted") {
+        alertSuccess(
+          "Berhasil Install!",
+          "Aplikasi POS-Annisa telah ditambahkan ke layar utama perangkat Anda."
+        );
+      } else if (outcome === "already-installed") {
+        alertSuccess("Sudah Terinstall", "Anda sedang membuka POS-Annisa dalam mode aplikasi (PWA).");
+      } else if (outcome === "ios-guide") {
+        await Swal.fire({
+          title: "Cara Install di iPhone / iPad",
+          html: `
+            <div style="text-align: left; font-size: 0.88rem; line-height: 1.65;">
+              <p style="margin-bottom: 0.65rem;">Safari iOS memasang PWA langsung melalui menu Bagikan:</p>
+              <ol style="padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem;">
+                <li>Tap ikon <strong>Share (Bagikan)</strong> di bagian bawah/atas Safari.</li>
+                <li>Geser ke bawah lalu pilih <strong>"Tambah ke Layar Utama" (Add to Home Screen)</strong>.</li>
+                <li>Tap <strong>"Tambah" (Add)</strong> di pojok kanan atas.</li>
+              </ol>
+            </div>
+          `,
+          icon: "info",
+          confirmButtonColor: "#da6556",
+          confirmButtonText: "Mengerti",
+          background: "var(--modal-bg, #221a1a)",
+          color: "var(--text-main, #fdf6f2)",
+        });
+      } else if (outcome === "manual-guide") {
+        await Swal.fire({
+          title: "Install Aplikasi POS-Annisa",
+          html: `
+            <div style="text-align: left; font-size: 0.88rem; line-height: 1.65;">
+              <p style="margin-bottom: 0.65rem;">Browser belum memunculkan dialog otomatis (bisa karena mode Incognito atau sudah pernah terinstall). Anda tetap bisa install manual:</p>
+              <ol style="padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.4rem;">
+                <li><strong>HP Android (Chrome/Edge):</strong> Ketuk menu <strong>⋮</strong> di pojok kanan atas → pilih <strong>"Install aplikasi"</strong> atau <strong>"Tambahkan ke layar utama"</strong>.</li>
+                <li><strong>Laptop / PC (Chrome/Edge):</strong> Klik ikon <strong>Install (komputer/+)</strong> di sisi kanan address bar.</li>
+              </ol>
+            </div>
+          `,
+          icon: "info",
+          confirmButtonColor: "#da6556",
+          confirmButtonText: "Siap, Mengerti",
+          background: "var(--modal-bg, #221a1a)",
+          color: "var(--text-main, #fdf6f2)",
+        });
+      }
+    } finally {
+      isInstallingPwa = false;
     }
-
-    deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-
-    if (outcome === 'accepted') {
-      alertSuccess("Berhasil Install", "Aplikasi POS-Annisa telah ditambahkan ke home screen");
-      isInstalled = true;
-    }
-
-    deferredPrompt = null;
-    isInstallable = false;
   }
 
   async function loadAiSettings() {
@@ -188,18 +216,8 @@
   }
 
   onMount(() => {
+    pwa.init();
     loadAiSettings();
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      deferredPrompt = e;
-      isInstallable = true;
-    });
-
-    window.addEventListener('appinstalled', () => {
-      isInstalled = true;
-      deferredPrompt = null;
-      isInstallable = false;
-    });
   });
 </script>
 
@@ -268,7 +286,7 @@
         </div>
       </div>
 
-      <!-- PWA Install Card -->
+      <!-- PWA Install Card (Tersedia untuk SEMUA Role: Owner, Admin, Kasir) -->
       <div class="card">
         <div class="card-header">
           <div class="card-header-icon">
@@ -276,54 +294,73 @@
           </div>
           <div>
             <h2 class="card-title">Install Aplikasi (PWA)</h2>
-            <p class="card-subtitle">Gunakan seperti aplikasi native</p>
+            <p class="card-subtitle">Tersedia untuk semua role — gunakan seperti aplikasi native</p>
           </div>
         </div>
 
         <div class="pwa-content">
-          {#if isInstalled}
+          {#if pwa.isInstalled}
             <div class="pwa-status installed">
               <CheckCircle2 size={24} />
               <div>
                 <strong>Aplikasi Sudah Terinstall</strong>
-                <p>Anda dapat menggunakan POS-Annisa dari home screen</p>
+                <p>Anda sedang menjalankan POS-Annisa dalam mode aplikasi penuh (PWA).</p>
               </div>
             </div>
-          {:else if isInstallable}
-            <div class="pwa-status installable">
-              <Download size={24} />
-              <div>
-                <strong>Siap untuk Install</strong>
-                <p>Install aplikasi untuk akses lebih cepat dan offline support</p>
-              </div>
-            </div>
-            <button type="button" class="btn btn-primary" onclick={handleInstallPWA}>
-              <Download size={16} />
-              Install Aplikasi ke Device
-            </button>
           {:else}
-            <div class="pwa-status not-available">
-              <Monitor size={24} />
-              <div>
-                <strong>Gunakan di Browser</strong>
-                <p>
-                  {#if isInstalled}
-                    Aplikasi sudah terinstall di device ini
-                  {:else}
-                    Install tersedia di Chrome/Edge/Safari mobile
-                  {/if}
-                </p>
+            {#if pwa.canPrompt}
+              <div class="pwa-status installable">
+                <Download size={24} />
+                <div>
+                  <strong>Siap Diinstall 1-Klik</strong>
+                  <p>Pasang POS-Annisa di layar utama HP atau desktop untuk akses super cepat.</p>
+                </div>
               </div>
-            </div>
+            {:else if pwa.isIos}
+              <div class="pwa-status not-available">
+                <Smartphone size={24} />
+                <div>
+                  <strong>Install di iPhone / iPad (Safari)</strong>
+                  <p>Klik tombol di bawah untuk panduan singkat menambahkan ke Layar Utama.</p>
+                </div>
+              </div>
+            {:else}
+              <div class="pwa-status not-available">
+                <Monitor size={24} />
+                <div>
+                  <strong>Pasang ke Layar Utama (HP / PC)</strong>
+                  <p>Klik tombol di bawah untuk memasang aplikasi POS-Annisa di perangkat ini.</p>
+                </div>
+              </div>
+            {/if}
+
+            <button
+              type="button"
+              class="btn btn-primary btn-lg"
+              style="width: 100%;"
+              disabled={isInstallingPwa}
+              onclick={handleInstallPWA}
+            >
+              <Download size={18} />
+              {#if isInstallingPwa}
+                Membuka Dialog Install...
+              {:else if pwa.canPrompt}
+                Install Aplikasi Sekarang
+              {:else if pwa.isIos}
+                Install Aplikasi ke iPhone / iPad
+              {:else}
+                Install Aplikasi (PWA)
+              {/if}
+            </button>
           {/if}
 
           <div class="pwa-benefits">
             <p class="text-sm text-muted" style="margin-bottom: 0.5rem;"><strong>Keuntungan Install PWA:</strong></p>
             <ul class="benefits-list">
-              <li>✓ Akses cepat dari home screen</li>
-              <li>✓ Mode fullscreen seperti native app</li>
-              <li>✓ Loading lebih cepat dengan caching</li>
-              <li>✓ Notifikasi push (coming soon)</li>
+              <li>✓ Akses 1-tap langsung dari layar utama HP / Desktop</li>
+              <li>✓ Tampilan layar penuh tanpa address bar browser</li>
+              <li>✓ Loading lebih ringan & cepat untuk kasir harian</li>
+              <li>✓ Dapat diinstall oleh Owner, Admin, maupun Kasir</li>
             </ul>
           </div>
         </div>
@@ -575,11 +612,11 @@
   }
 
   .card {
-    background: var(--card-bg);
-    border: 1px solid var(--border-color);
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg);
     padding: 1.5rem;
-    box-shadow: var(--shadow-sm);
+    box-shadow: var(--shadow-raised);
   }
 
   .card-header {

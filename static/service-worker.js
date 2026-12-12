@@ -121,8 +121,8 @@ self.addEventListener('push', (event) => {
   const title = data.title || 'POS-Annisa';
   const options = {
     body: data.body || 'You have a new notification',
-    icon: '/icon-192.svg',
-    badge: '/icon-192.svg',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
     data: data.url || '/'
   };
 

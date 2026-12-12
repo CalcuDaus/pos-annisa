@@ -11,6 +11,7 @@
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
   import { ui } from "$lib/stores/ui.svelte";
+  import { pwa } from "$lib/stores/pwa.svelte";
 
   let { children } = $props();
   let isLoginPage = $derived(page.url.pathname === "/login");
@@ -18,6 +19,7 @@
 
   onMount(async () => {
     theme.init();
+    pwa.init();
     await auth.init();
     branch.init();
 

@@ -10,7 +10,8 @@
 		<meta name="description" content="Hybrid POS & Financial Agent - Multi Cabang & Multi Role">
 		<meta name="theme-color" content="#da6556">
 		<link rel="manifest" href="%sveltekit.assets%/manifest.json">
-		<link rel="apple-touch-icon" href="%sveltekit.assets%/icon-192.svg">
+		<link rel="apple-touch-icon" sizes="192x192" href="%sveltekit.assets%/icon-192.png">
+		<meta name="mobile-web-app-capable" content="yes">
 		<meta name="apple-mobile-web-app-capable" content="yes">
 		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 		<meta name="apple-mobile-web-app-title" content="POS-Annisa">
@@ -28,8 +29,19 @@
 			})();
 		</script>
 		
-		<!-- Service Worker Registration -->
+		<!-- Early PWA Install Prompt Capture + Service Worker Registration -->
 		<script>
+			window.__deferredPwaPrompt = null;
+			window.addEventListener('beforeinstallprompt', function(e) {
+				e.preventDefault();
+				window.__deferredPwaPrompt = e;
+				window.dispatchEvent(new CustomEvent('pwa:prompt-ready'));
+			});
+			window.addEventListener('appinstalled', function() {
+				window.__deferredPwaPrompt = null;
+				window.dispatchEvent(new CustomEvent('pwa:installed'));
+			});
+
 			if ('serviceWorker' in navigator) {
 				window.addEventListener('load', () => {
 					navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' })

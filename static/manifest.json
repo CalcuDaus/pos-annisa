@@ -1,40 +1,55 @@
 {
+  "id": "/",
   "name": "POS-Annisa",
   "short_name": "POS-Annisa",
   "description": "Hybrid POS & Financial Agent - Multi Cabang & Multi Role",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#1a1412",
   "theme_color": "#da6556",
-  "orientation": "portrait",
+  "orientation": "any",
   "icons": [
     {
-      "src": "/icon-192.svg",
+      "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
-      "src": "/icon-512.svg",
+      "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ],
   "shortcuts": [
+    {
+      "name": "Asisten AI Kasir",
+      "short_name": "AI Kasir",
+      "description": "Catat transaksi & minta laporan via Chat AI",
+      "url": "/ai-assistant",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
     {
       "name": "Kasir POS",
       "short_name": "Kasir",
       "description": "Buka halaman kasir untuk transaksi",
       "url": "/pos",
-      "icons": [{ "src": "/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
-      "name": "Dashboard",
-      "short_name": "Dashboard",
-      "description": "Lihat ringkasan bisnis",
-      "url": "/",
-      "icons": [{ "src": "/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
+      "name": "Tukar Saldo",
+      "short_name": "Tukar Saldo",
+      "description": "Transaksi setor/tarik tunai & agen",
+      "url": "/exchanges",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ],
   "categories": ["business", "finance", "productivity"],
