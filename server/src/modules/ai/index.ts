@@ -11,11 +11,13 @@ import {
 } from "../accounts";
 import { executeExchangeTransaction, voidExchangeTransaction } from "../exchanges";
 import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
-import { parseIndonesianPosIntent } from "./parser";
-import { getAiRuntimeConfig, parseWithExternalLlm, saveAiRuntimeConfig, testExternalLlmConnection } from "./llm";
+import { parseBuiltinMultiActions, parseIndonesianPosIntent } from "./parser";
+import { getAiRuntimeConfig, planWithExternalLlm, saveAiRuntimeConfig, testExternalLlmConnection } from "./llm";
 import { buildDraftFromParsedIntent, buildVerifiedTransactionDraft } from "./drafts";
+import { buildVerifiedActionPlan, executeActionPlan, loadFullWebsiteSnapshot } from "./actions";
 import { generateFinancialReport } from "./reports";
 import type {
+  ActionPlanDraft,
   AiChatMessageRecord,
   AiMessagePayload,
   AiTransactionKind,
@@ -27,10 +29,10 @@ import type { AccountRecord, BranchRecord, SafeUser } from "../../types/models";
 
 const DEFAULT_QUICK_PROMPTS = [
   { label: "Beli DANA 100rb untung 5rb", prompt: "orang beli dana 100rb untung 5rb, dana julia" },
-  { label: "Tarik tunai 200rb admin 5rb", prompt: "tarik tunai 200rb admin 5rb dana julia" },
-  { label: "Pengeluaran 25rb", prompt: "pengeluaran beli makan kasir 25rb" },
+  { label: "Multi-Transaksi (2 Item)", prompt: "catat 2 transaksi: beli dana 50rb untung 3rb dana julia, dan pengeluaran makan kasir 20rb" },
+  { label: "Penyesuaian Saldo", prompt: "cek saldo semua rekening dan bantu sesuaikan jika ada selisih" },
   { label: "Laporan Hari Ini", prompt: "laporan keuangan hari ini" },
-  { label: "Cek Saldo & Selisih", prompt: "cek selisih dan saldo semua rekening" },
+  { label: "Cek Produk & Hutang", prompt: "tampilkan ringkasan stok produk dan daftar hutang aktif saat ini" },
 ];
 
 async function resolveRequestUser(headers: Record<string, string | undefined>): Promise<SafeUser | null> {
@@ -111,9 +113,28 @@ async function persistChatMessage(params: {
 
 async function updatePersistedMessagePayload(messageId: number, payload: AiMessagePayload): Promise<void> {
   const db = await getDb();
+  let merged = payload;
+  try {
+    const existing = await db.execute({
+      sql: "SELECT payload_json FROM ai_chat_messages WHERE id = ? LIMIT 1",
+      args: [messageId],
+    });
+    const raw = toNullableStr(existing.rows[0]?.payload_json);
+    if (raw) {
+      const prev = JSON.parse(raw) as AiMessagePayload;
+      merged = {
+        ...prev,
+        ...payload,
+        engine: payload.engine ?? prev.engine,
+        modelUsed: payload.modelUsed ?? prev.modelUsed,
+      };
+    }
+  } catch {
+    // ignore merge error
+  }
   await db.execute({
     sql: "UPDATE ai_chat_messages SET payload_json = ? WHERE id = ?",
-    args: [JSON.stringify(payload), messageId],
+    args: [JSON.stringify(merged), messageId],
   });
 }
 
@@ -380,8 +401,8 @@ export const aiModule = new Elysia({ prefix: "/ai" })
 
       const quickPrompts = [
         { label: `Beli ${digName} 100rb untung 5rb`, prompt: `orang beli dana 100rb untung 5rb, ${digName.toLowerCase()}` },
-        { label: `Tarik tunai 200rb admin 5rb`, prompt: `tarik tunai 200rb admin 5rb ${digName.toLowerCase()}` },
-        { label: `Pengeluaran 25rb`, prompt: `pengeluaran beli makan kasir 25rb` },
+        { label: `Catat 2 Transaksi Sekaligus`, prompt: `catat 2 transaksi: beli saldo 50rb untung 3rb ${digName.toLowerCase()}, dan pengeluaran makan kasir 20rb` },
+        { label: `Opname Saldo ${digName}`, prompt: `cek saldo ${digName} saat ini dan bantu penyesuaian saldo` },
         { label: `Laporan Hari Ini`, prompt: `laporan keuangan hari ini` },
         { label: `Cek Saldo & Selisih`, prompt: `cek selisih dan saldo semua rekening` },
       ];
@@ -477,17 +498,22 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         const requestedBranch = body.branchId || "all";
         const effectiveBranchId = user && user.role !== "owner" ? user.branch_id : requestedBranch;
 
-        const [config, { accounts, branches }] = await Promise.all([
+        const [config, fullSnapshot] = await Promise.all([
           getAiRuntimeConfig(),
-          loadAccountsAndBranches(),
+          loadFullWebsiteSnapshot(),
         ]);
+        const { accounts, branches } = fullSnapshot;
 
-        const pendingSlot = (body.pendingSlot as ParsedIntentResult | undefined) || null;
+        const pendingSlot = body.pendingSlot || null;
+        const legacyPendingIntent =
+          pendingSlot && typeof pendingSlot === "object" && "intent" in (pendingSlot as Record<string, unknown>)
+            ? (pendingSlot as ParsedIntentResult)
+            : null;
 
         // Persist user message (unless it's an internal quick-action directive, show friendly label)
         const displayUserMsg =
           messageText === "__use_fee_as_principal__"
-            ? "Maksud saya nominal beli Rp " + Number(pendingSlot?.adminFee || 10000).toLocaleString("id-ID") + " (+ admin otomatis)"
+            ? "Maksud saya nominal beli Rp " + Number(legacyPendingIntent?.adminFee || 10000).toLocaleString("id-ID") + " (+ admin otomatis)"
             : messageText;
 
         const userMsgRow = await persistChatMessage({
@@ -499,19 +525,20 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           payload: null,
         });
 
-        // Deterministic built-in parse (fast, always available as fallback)
-        const builtinParsed = parseIndonesianPosIntent(messageText, accounts, branches, pendingSlot);
-        let parsed = builtinParsed;
         let llmError: string | undefined;
 
-        // When external LLM (Gemini / Groq / OpenAI) IS configured, let it act as the full AI Brain!
+        // =====================================================================
+        // PATH 1: EXTERNAL AGENTIC LLM (Gemini Flash / Groq / OpenAI)
+        // Full-website control: multi-item batch plans, balance opname, products,
+        // stocks, categories, customers, debts, deposits, branches, reports, & smart clarification!
+        // =====================================================================
         if (config.provider !== "builtin" && config.hasApiKey && messageText !== "__use_fee_as_principal__") {
           const db = await getDb();
           const [recentHistRes, todayRpt] = await Promise.all([
             db.execute({
               sql: `SELECT role, content FROM ai_chat_messages
                     WHERE session_id = ? AND id < ?
-                    ORDER BY id DESC LIMIT 6`,
+                    ORDER BY id DESC LIMIT 10`,
               args: [sessionId, userMsgRow.id],
             }),
             generateFinancialReport({ reportType: "summary", period: "today", branchId: effectiveBranchId }).catch(
@@ -535,7 +562,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           );
           const liveTotalBalance = scopedActiveAccounts.reduce((s, a) => s + a.balance, 0);
 
-          const llmRes = await parseWithExternalLlm(
+          const llmRes = await planWithExternalLlm(
             messageText,
             accounts,
             branches,
@@ -544,21 +571,212 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             {
               userName: user?.name || "Pengguna",
               userRole: user?.role || "kasir",
+              activeBranchId: effectiveBranchId,
               activeBranchLabel: activeBranchObj ? activeBranchObj.name : "Semua Cabang (Konsolidasi)",
               totalBalance: liveTotalBalance,
               todayProfit: todayRpt?.kpis.find((k) => k.label === "Laba Bersih")?.value,
               todayExpenses: todayRpt?.kpis.find((k) => k.label === "Total Pengeluaran")?.value,
               auditSummaryText: todayRpt?.auditStatus?.message,
+              snapshot: fullSnapshot,
               recentHistory,
             }
           );
 
-          if (llmRes.parsed) {
-            parsed = llmRes.parsed;
+          if (llmRes.decision) {
+            const dec = llmRes.decision;
+
+            // 1A. ACTION PLAN (1 to 25 actions across the ENTIRE website!)
+            if (dec.mode === "action_plan" && dec.actions && dec.actions.length > 0) {
+              let plan = await buildVerifiedActionPlan(
+                dec.actions,
+                fullSnapshot,
+                user,
+                effectiveBranchId,
+                undefined,
+                dec.suggestedRoute
+              );
+
+              let assistantContent =
+                dec.reply ||
+                (plan.items.length === 1
+                  ? plan.hasErrors
+                    ? `Saya sudah menyiapkan aksi ini, namun ada yang perlu diperhatikan: **${plan.items[0].errors[0]}**`
+                    : `Siap dijalankan! Periksa detail perubahan di bawah lalu klik **Konfirmasi & Jalankan**.`
+                  : `Siap! Saya sudah menyusun **${plan.items.length} aksi sekaligus** dengan simulasi saldo berurutan (Selisih Rp 0). Cek daftar di bawah — Anda bisa centang/hapus item tertentu lalu klik **Konfirmasi & Jalankan**.`);
+
+              const shouldAutoCommit =
+                Boolean(body.autoConfirm || config.autoConfirm) &&
+                !plan.requiresConfirmation &&
+                !plan.hasErrors &&
+                plan.executableCount === plan.totalEnabled &&
+                plan.totalEnabled > 0;
+
+              if (shouldAutoCommit) {
+                const execRes = await executeActionPlan(plan, user);
+                plan = execRes.plan;
+                if (execRes.success && execRes.failedCount === 0) {
+                  assistantContent = `✅ **Otomatis Tereksekusi!** ${execRes.message} Saldo & data website sudah terbarui real-time (Selisih Rp 0).`;
+                }
+              }
+
+              const payload: AiMessagePayload = {
+                kind: "plan",
+                engine: "llm",
+                modelUsed: dec.modelUsed,
+                plan,
+                suggestedRoute: plan.suggestedRoute,
+              };
+              const assistantMsgRow = await persistChatMessage({
+                sessionId,
+                userId: user?.id ?? null,
+                branchId: effectiveBranchId,
+                role: "assistant",
+                content: assistantContent,
+                payload,
+              });
+              return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
+            }
+
+            // 1B. SMART CLARIFICATION (Gemini asks & confirms when anything is ambiguous!)
+            if (dec.mode === "clarify" && dec.clarify) {
+              const clarifyPayload: ClarificationPayload = {
+                missingField: "details",
+                question: dec.clarify.question,
+                missingDetails: dec.clarify.missingDetails || [],
+                partialActions: dec.clarify.partialActions || [],
+                originalMessage: messageText,
+                quickReplies:
+                  dec.clarify.quickReplies && dec.clarify.quickReplies.length > 0
+                    ? dec.clarify.quickReplies
+                    : [{ label: "Batalkan", value: "batal" }],
+              };
+
+              const assistantContent = dec.reply || dec.clarify.question;
+              const payload: AiMessagePayload = {
+                kind: "clarify",
+                engine: "llm",
+                modelUsed: dec.modelUsed,
+                clarify: clarifyPayload,
+                suggestedRoute: dec.suggestedRoute,
+              };
+              const assistantMsgRow = await persistChatMessage({
+                sessionId,
+                userId: user?.id ?? null,
+                branchId: effectiveBranchId,
+                role: "assistant",
+                content: assistantContent,
+                payload,
+              });
+              return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
+            }
+
+            // 1C. STRUCTURED FINANCIAL REPORT
+            if (dec.mode === "report" && dec.report) {
+              const reportBranch =
+                user && user.role !== "owner"
+                  ? user.branch_id
+                  : dec.report.branchHint || effectiveBranchId;
+
+              const report = await generateFinancialReport({
+                reportType: dec.report.reportType || "summary",
+                period: dec.report.period || "today",
+                branchId: reportBranch,
+                accountHint: dec.report.accountHint,
+              });
+
+              const assistantContent = dec.reply
+                ? `${dec.reply}\n\n${report.auditStatus.isBalanced ? "✅ Status audit: **Selisih Rp 0**." : "⚠️ " + report.auditStatus.message}`
+                : `Berikut **${report.title}** untuk **${report.branchLabel}** (${report.periodLabel}). ${report.auditStatus.isBalanced ? "✅ Status audit: **Selisih Rp 0**." : "⚠️ " + report.auditStatus.message}`;
+
+              const payload: AiMessagePayload = {
+                kind: "report",
+                engine: "llm",
+                modelUsed: dec.modelUsed,
+                report,
+                suggestedRoute: dec.suggestedRoute,
+              };
+              const assistantMsgRow = await persistChatMessage({
+                sessionId,
+                userId: user?.id ?? null,
+                branchId: effectiveBranchId,
+                role: "assistant",
+                content: assistantContent,
+                payload,
+              });
+              return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
+            }
+
+            // 1D. HELP OR FREE-FORM CONVERSATIONAL CHAT (with full live website awareness)
+            const isHelp = dec.mode === "help";
+            const assistantContent =
+              dec.reply ||
+              "Halo! Saya **Copilot AI POS-Annisa** yang dapat mengendalikan seluruh isi website (transaksi tunggal/batch, penyesuaian saldo, produk, stok, hutang, titipan, cabang, hingga laporan audit).";
+
+            const payload: AiMessagePayload = {
+              kind: isHelp ? "help" : "chat",
+              engine: "llm",
+              modelUsed: dec.modelUsed,
+              suggestedRoute: dec.suggestedRoute,
+              ...(isHelp ? { quickPrompts: DEFAULT_QUICK_PROMPTS } : {}),
+            };
+            const assistantMsgRow = await persistChatMessage({
+              sessionId,
+              userId: user?.id ?? null,
+              branchId: effectiveBranchId,
+              role: "assistant",
+              content: assistantContent,
+              payload,
+            });
+            return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
           } else if (llmRes.error) {
             llmError = llmRes.error;
           }
         }
+
+        // =====================================================================
+        // PATH 2: BUILT-IN DETERMINISTIC NLP FALLBACK (Zero-dependency, offline-safe)
+        // Supports balance opname, ledger sync, multi-line batch, and single-tx drafts!
+        // =====================================================================
+        if (messageText !== "__use_fee_as_principal__") {
+          const builtinMulti = parseBuiltinMultiActions(messageText, accounts, branches);
+          const hasSpecialOrBatch =
+            builtinMulti.length >= 2 ||
+            builtinMulti.some((a) => a.type === "adjust_balance" || a.type === "sync_ledger");
+
+          if (hasSpecialOrBatch) {
+            const plan = await buildVerifiedActionPlan(
+              builtinMulti,
+              fullSnapshot,
+              user,
+              effectiveBranchId
+            );
+            const assistantContent =
+              plan.items.length === 1
+                ? plan.hasErrors
+                  ? `Saya sudah menyiapkan penyesuaian ini, namun ada kendala: **${plan.items[0].errors[0]}**`
+                  : `Siap dijalankan! Cek rincian penyesuaian saldo di bawah lalu klik **Konfirmasi & Jalankan**.`
+                : `Siap! Saya mendeteksi **${plan.items.length} perintah sekaligus**. Cek rincian perubahan saldo berurutan di bawah lalu klik **Konfirmasi & Jalankan**.`;
+
+            const payload: AiMessagePayload = {
+              kind: "plan",
+              engine: "builtin",
+              llmWarning: llmError,
+              plan,
+              suggestedRoute: plan.suggestedRoute,
+            };
+            const assistantMsgRow = await persistChatMessage({
+              sessionId,
+              userId: user?.id ?? null,
+              branchId: effectiveBranchId,
+              role: "assistant",
+              content: assistantContent,
+              payload,
+            });
+            return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
+          }
+        }
+
+        const parsed = parseIndonesianPosIntent(messageText, accounts, branches, legacyPendingIntent);
 
         // CASE 0: Free-form Conversational Reply from Gemini / External LLM!
         if (parsed.intent === "chat") {
@@ -857,6 +1075,123 @@ export const aiModule = new Elysia({ prefix: "/ai" })
       body: t.Object({
         draft: t.Any(),
         messageId: t.Optional(t.Numeric()),
+      }),
+    }
+  )
+  .post(
+    "/commit-plan",
+    async ({ body, headers }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum terkonfigurasi" } };
+        }
+        const user = await resolveRequestUser(headers);
+        const incomingPlan = body.plan as ActionPlanDraft;
+        if (!incomingPlan || !Array.isArray(incomingPlan.items)) {
+          return { success: false, error: { code: "VALIDATION_ERROR", message: "Rencana aksi tidak valid." } };
+        }
+
+        const execRes = await executeActionPlan(incomingPlan, user);
+
+        if (body.messageId) {
+          await updatePersistedMessagePayload(Number(body.messageId), {
+            kind: "plan",
+            plan: execRes.plan,
+            suggestedRoute: execRes.plan.suggestedRoute,
+          });
+        }
+
+        return {
+          success: execRes.success,
+          message: execRes.message,
+          data: {
+            plan: execRes.plan,
+            committedCount: execRes.committedCount,
+            failedCount: execRes.failedCount,
+          },
+          ...(execRes.committedCount === 0 && execRes.failedCount > 0
+            ? {
+                error: {
+                  code: "PLAN_EXEC_FAILED",
+                  message:
+                    execRes.plan.items.find((x) => x.status === "failed")?.result?.error ||
+                    "Semua aksi gagal dijalankan.",
+                },
+              }
+            : {}),
+        };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        plan: t.Any(),
+        messageId: t.Optional(t.Numeric()),
+      }),
+    }
+  )
+  .post(
+    "/void-plan-item",
+    async ({ body, headers }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum terkonfigurasi" } };
+        }
+        const user = await resolveRequestUser(headers);
+        const voidedBy = user ? `${user.name} (${user.role.toUpperCase()})` : "Kasir AI";
+        const reason = (body.reason || "Dibatalkan via Asisten AI").trim();
+        const recordType = body.recordType;
+        const recordId = Number(body.recordId);
+
+        let voidRes: { success: boolean; message?: string; error?: { code: string; message: string } };
+        if (recordType === "exchange") {
+          voidRes = await voidExchangeTransaction(recordId, reason, voidedBy);
+        } else if (recordType === "expense") {
+          voidRes = await voidExpenseTransaction(recordId, reason);
+        } else {
+          return {
+            success: false,
+            error: {
+              code: "UNSUPPORTED_VOID",
+              message: "Item ini hanya bisa dibalikkan melalui penyesuaian saldo atau edit data terkait.",
+            },
+          };
+        }
+
+        if (!voidRes.success) return voidRes;
+
+        let nextPlan: ActionPlanDraft | undefined;
+        if (body.plan) {
+          const curPlan = body.plan as ActionPlanDraft;
+          nextPlan = {
+            ...curPlan,
+            items: curPlan.items.map((it) =>
+              it.itemId === body.itemId ? { ...it, status: "voided" } : it
+            ),
+          };
+          if (body.messageId) {
+            await updatePersistedMessagePayload(Number(body.messageId), {
+              kind: "plan",
+              plan: nextPlan,
+              suggestedRoute: nextPlan.suggestedRoute,
+            });
+          }
+        }
+
+        return { success: true, message: voidRes.message, data: { plan: nextPlan } };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        recordType: t.Union([t.Literal("exchange"), t.Literal("expense")]),
+        recordId: t.Numeric(),
+        itemId: t.String(),
+        reason: t.Optional(t.String()),
+        messageId: t.Optional(t.Numeric()),
+        plan: t.Optional(t.Any()),
       }),
     }
   )

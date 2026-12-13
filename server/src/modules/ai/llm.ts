@@ -1,6 +1,15 @@
 import { getDb, isDbConfigured, toStr } from "../../config/db";
 import type { AccountRecord, BranchRecord } from "../../types/models";
-import type { AiRuntimeConfig, ParsedIntentResult } from "./types";
+import type { FullWebsiteSnapshot } from "./actions";
+import type {
+  AiActionType,
+  AiPeriodKey,
+  AiReportKind,
+  AiRuntimeConfig,
+  LlmAgentDecision,
+  RawAiAction,
+  SuggestedRoute,
+} from "./types";
 
 const AI_SETTING_KEYS = [
   "ai_provider",
@@ -26,19 +35,73 @@ const DEPRECATED_GEMINI_MODELS = new Set([
   "gemini-1.5-pro",
 ]);
 
+const VALID_ACTION_TYPES = new Set<AiActionType>([
+  "exchange_cash_to_digital",
+  "exchange_digital_to_cash",
+  "transfer",
+  "expense",
+  "cash_in_income",
+  "cash_in_capital",
+  "adjust_balance",
+  "sync_ledger",
+  "void_exchange",
+  "void_expense",
+  "pos_checkout",
+  "create_account",
+  "update_account",
+  "ensure_cash",
+  "create_product",
+  "update_product",
+  "update_branch_stock",
+  "delete_product",
+  "create_category",
+  "update_category",
+  "delete_category",
+  "create_customer",
+  "create_debt",
+  "add_debt",
+  "payoff_debt",
+  "create_deposit",
+  "withdraw_deposit",
+  "payoff_deposit",
+  "create_branch",
+  "update_branch",
+  "map_account_branch",
+]);
+
+const VALID_REPORT_TYPES = new Set<AiReportKind>([
+  "summary",
+  "balances",
+  "audit",
+  "mutations",
+  "expenses",
+  "debts_deposits",
+]);
+
+const VALID_PERIODS = new Set<AiPeriodKey>([
+  "today",
+  "yesterday",
+  "7d",
+  "30d",
+  "month",
+  "all",
+]);
+
 export interface LlmContextSnapshot {
   userName?: string;
   userRole?: string;
+  activeBranchId?: string;
   activeBranchLabel?: string;
   totalBalance?: number;
   todayProfit?: number;
   todayExpenses?: number;
   auditSummaryText?: string;
+  snapshot?: FullWebsiteSnapshot;
   recentHistory?: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
-export interface LlmCallResult {
-  parsed: ParsedIntentResult | null;
+export interface LlmAgentCallResult {
+  decision: LlmAgentDecision | null;
   error?: string;
   modelUsed?: string;
 }
@@ -103,7 +166,6 @@ export async function getAiRuntimeConfig(): Promise<AiRuntimeConfig> {
         : "";
 
   let resolvedModel = (map.get("ai_model") || process.env.AI_MODEL || defaultModel).trim();
-  // Auto-upgrade deprecated Gemini models that Google now blocks with 404 for new keys
   if (provider === "gemini" && DEPRECATED_GEMINI_MODELS.has(resolvedModel.toLowerCase())) {
     resolvedModel = DEFAULT_GEMINI_MODEL;
   }
@@ -160,92 +222,174 @@ export async function saveAiRuntimeConfig(update: {
   return getAiRuntimeConfig();
 }
 
-function buildSystemPrompt(
+function buildCompactContextBlock(
   accounts: AccountRecord[],
   branches: BranchRecord[],
-  pendingSlot?: ParsedIntentResult | null,
   ctx?: LlmContextSnapshot
 ): string {
-  const accList = accounts
-    .map(
-      (a) =>
-        `- id:${a.id} "${a.account_name}" (saldo Rp ${Math.round(a.balance).toLocaleString("id-ID")}, aktif:${a.is_active}, cabang:${a.branch_name || a.branch_id})`
-    )
-    .join("\n");
-  const brList = branches.map((b) => `- id:${b.id} "${b.name}" (${b.code})`).join("\n");
+  const snap = ctx?.snapshot;
+  const accLines = (snap ? snap.accounts : accounts).map((a) => {
+    const discVal = "discrepancy" in a && typeof a.discrepancy === "number" ? a.discrepancy : 0;
+    const disc = discVal !== 0 ? `, selisih_historis:${Math.round(discVal)}` : "";
+    return `- id:${a.id} "${a.account_name}" saldo:Rp${Math.round(a.balance).toLocaleString("id-ID")} aktif:${a.is_active ? 1 : 0} cabang:${a.branch_id}${disc}`;
+  });
 
-  const historyBlock =
-    ctx?.recentHistory && ctx.recentHistory.length > 0
-      ? `Riwayat Percakapan Terakhir:\n${ctx.recentHistory
-          .slice(-6)
-          .map((h) => `${h.role === "user" ? "Pengguna" : "Asisten"}: ${h.content.slice(0, 220)}`)
-          .join("\n")}`
-      : "";
+  const brLines = (snap ? snap.branches : branches).map(
+    (b) => `- id:"${b.id}" "${b.name}" (${b.code}) aktif:${b.is_active ? 1 : 0}`
+  );
 
-  return `Kamu adalah Asisten AI Kasir & Analis Keuangan pintar untuk **POS-Annisa** (toko konter HP, agen BRILink/DANA/E-Wallet, dan POS multi-cabang di Indonesia).
-Kamu menjawab dengan ramah, ringkas, profesional, dan akurat dalam Bahasa Indonesia.
+  const catLines = snap?.categories?.length
+    ? snap.categories.slice(0, 40).map((c) => `- id:${c.id} "${c.name}" (${c.product_count} produk)`)
+    : [];
 
-KONTEKS LIVE TOKO SAAT INI:
-- Pengguna: ${ctx?.userName || "Pengguna"} (${(ctx?.userRole || "kasir").toUpperCase()})
-- Filter Cabang Aktif: ${ctx?.activeBranchLabel || "Semua Cabang"}
-- Total Saldo Aktif: Rp ${Math.round(ctx?.totalBalance ?? 0).toLocaleString("id-ID")}
-${ctx?.todayProfit !== undefined ? `- Laba Bersih Hari Ini: Rp ${Math.round(ctx.todayProfit).toLocaleString("id-ID")}` : ""}
-${ctx?.todayExpenses !== undefined ? `- Pengeluaran Hari Ini: Rp ${Math.round(ctx.todayExpenses).toLocaleString("id-ID")}` : ""}
-${ctx?.auditSummaryText ? `- Status Audit Buku Besar: ${ctx.auditSummaryText}` : ""}
+  const prodLines = snap?.products?.length
+    ? snap.products.slice(0, 60).map((p) => {
+        const bs = Object.entries(p.branch_stocks || {})
+          .map(([k, v]) => `${k}:${v}`)
+          .join(",");
+        return `- id:${p.id} "${p.name}" [${p.product_code}] modal:${p.cost_price} jual:${p.price} stok:${p.stock}${bs ? ` (${bs})` : ""}`;
+      })
+    : [];
 
-Daftar Rekening di Database:
-${accList || "- (belum ada rekening)"}
+  const custLines = snap?.customers?.length
+    ? snap.customers.slice(0, 60).map((c) => `- id:${c.id} "${c.name}"${c.phone ? ` (${c.phone})` : ""}`)
+    : [];
 
-Daftar Cabang:
-${brList || "- cabang-1"}
+  const debtLines = snap?.debts?.length
+    ? snap.debts.slice(0, 30).map((d) => `- debtId:${d.id} custId:${d.customer_id} "${d.customer_name}" Rp${Math.round(d.amount).toLocaleString("id-ID")}${d.note ? ` (${d.note})` : ""}`)
+    : [];
 
-${pendingSlot ? `Konteks Draft Sebelumnya yang Belum Lengkap (tunggu jawaban user): ${JSON.stringify(pendingSlot)}` : ""}
-${historyBlock}
+  const depLines = snap?.deposits?.length
+    ? snap.deposits.slice(0, 30).map((d) => `- depositId:${d.id} custId:${d.customer_id} "${d.customer_name}" Rp${Math.round(d.amount).toLocaleString("id-ID")}${d.note ? ` (${d.note})` : ""}`)
+    : [];
 
-TUGAS WAJIB:
-Keluarkan HANYA SATU objek JSON valid (tanpa markdown code block).
-Pilih \`intent\` yang paling tepat:
+  const exLines = snap?.recentExchanges?.length
+    ? snap.recentExchanges.slice(0, 8).map((e) => `- id:${e.id} ref:${e.reference_no} ${e.type} ${e.digital_account_name} pokok:${e.principal_amount} admin:${e.admin_fee}${e.is_voided ? " [VOIDED]" : ""}`)
+    : [];
 
-1. **TRANSAKSI KEUANGAN** (diteruskan ke mesin akuntansi Anti-Selisih Rp 0):
-   - \`"exchange_cash_to_digital"\`: Pelanggan beli saldo digital / topup / setor tunai pakai cash. Contoh: "orang beli dana 100rb untung 10rb, dana julia" -> principalAmount=100000, adminFee=10000, feeExplicit=true, digitalAccountHint="Dana Julia".
-     *PENTING ANTI-SELISIH*: Jika user HANYA menyebut untung tanpa nominal pokok (mis. "orang beli dana 10 ribu untung, dana julia"), JANGAN mengarang nominal pokok! Set principalAmount=null, adminFee=10000, feeExplicit=true, missingFields=["principalAmount"].
-     Jika user hanya menyebut nominal pokok tanpa untung (mis. "orang beli dana 50rb dana julia"), set principalAmount=50000, adminFee=null, feeExplicit=false.
-   - \`"exchange_digital_to_cash"\`: Pelanggan tarik tunai / narik duit dari saldo digital. feeSettlement="deduct_cash" (default) atau "add_digital" jika pelanggan transfer lebih termasuk biaya admin.
-   - \`"transfer"\`: Pindah saldo / transfer antar rekening internal toko (fromAccountHint, toAccountHint, principalAmount, adminFee).
-   - \`"expense"\`: Pengeluaran operasional / belanja stok / listrik / makan kasir (principalAmount, category, accountHint, note).
-   - \`"cash_in_capital"\`: Tambah modal / topup modal rekening (principalAmount, accountHint).
-   - \`"cash_in_income"\`: Pemasukan lainnya seperti jasa servis / komisi (principalAmount, accountHint, note).
+  const expLines = snap?.recentExpenses?.length
+    ? snap.recentExpenses.slice(0, 6).map((e) => `- id:${e.id} ${e.date} ${e.category} Rp${Math.round(e.amount).toLocaleString("id-ID")} "${(e.description || "").slice(0, 40)}"${e.is_voided ? " [VOIDED]" : ""}`)
+    : [];
 
-2. **LAPORAN KEUANGAN TERSTRUKTUR**:
-   - \`"report"\`: User minta laporan/rekap/omzet/saldo/cek selisih/audit/mutasi/pengeluaran/hutang/titipan.
-     Set reportType ("summary"|"balances"|"audit"|"mutations"|"expenses"|"debts_deposits"), period ("today"|"yesterday"|"7d"|"30d"|"month"|"all"), accountHint, branchHint, dan \`reply\` singkat yang informatif.
+  return `KONTEKS LIVE DATABASE POS-ANNISA:
+- User: ${ctx?.userName || "Pengguna"} | Role: ${(ctx?.userRole || "kasir").toUpperCase()} | Filter Cabang: ${ctx?.activeBranchLabel || "Semua Cabang"} (${ctx?.activeBranchId || "all"})
+- Total Saldo Aktif: Rp ${Math.round(ctx?.totalBalance ?? 0).toLocaleString("id-ID")}${ctx?.todayProfit !== undefined ? ` | Laba Hari Ini: Rp ${Math.round(ctx.todayProfit).toLocaleString("id-ID")}` : ""}${ctx?.todayExpenses !== undefined ? ` | Pengeluaran Hari Ini: Rp ${Math.round(ctx.todayExpenses).toLocaleString("id-ID")}` : ""}
+${ctx?.auditSummaryText ? `- Audit Buku Besar: ${ctx.auditSummaryText}` : ""}
 
-3. **PERCAKAPAN BEBAS / TANYA JAWAB / TES KONEKSI / ANALISIS BISNIS**:
-   - \`"chat"\`: Untuk SEMUA pesan di luar pencatatan transaksi & laporan tabel — misalnya "tes api key", "halo", "kamu pakai model apa?", "kenapa ada selisih historis 258rb?", "tips biar omzet konter naik", "jelaskan cara pakai fitur ini", atau tanya-jawab bebas tentang data live toko di atas!
-     WAJIB isi field \`reply\` dengan jawaban lengkap, jelas, ramah, dan kontekstual berdasarkan data live toko di atas!
-   - JANGAN pernah pakai \`"unknown"\` kalau kamu bisa menjawab pertanyaan user dengan \`"chat"\`!
+[REKENING & SALDO LIVE]
+${accLines.join("\n") || "- (kosong)"}
 
-Schema JSON wajib:
+[CABANG]
+${brLines.join("\n") || "- cabang-1"}
+
+[KATEGORI]
+${catLines.join("\n") || "- (belum ada kategori)"}
+
+[PRODUK (${snap?.products?.length ?? 0} total)]
+${prodLines.join("\n") || "- (belum ada produk)"}
+
+[PELANGGAN (${snap?.customers?.length ?? 0} total)]
+${custLines.join("\n") || "- (belum ada pelanggan)"}
+
+[HUTANG AKTIF]
+${debtLines.join("\n") || "- (tidak ada hutang aktif)"}
+
+[TITIPAN UANG AKTIF]
+${depLines.join("\n") || "- (tidak ada titipan aktif)"}
+
+[TRANSAKSI TUKAR SALDO TERAKHIR]
+${exLines.join("\n") || "- (belum ada)"}
+
+[PENGELUARAN TERAKHIR]
+${expLines.join("\n") || "- (belum ada)"}`;
+}
+
+function buildAgentSystemPrompt(
+  accounts: AccountRecord[],
+  branches: BranchRecord[],
+  pendingSlot?: unknown,
+  ctx?: LlmContextSnapshot
+): string {
+  const liveData = buildCompactContextBlock(accounts, branches, ctx);
+
+  return `Kamu adalah **Copilot AI Pengendali Penuh Website POS-Annisa** (kasir konter HP, agen BRILink/DANA/E-Wallet, stok barang, hutang/titipan, & pembukuan anti-selisih multi-cabang).
+Kamu BISA mengelola SELURUH isi website ini langsung melalui chat!
+
+${liveData}
+
+${pendingSlot ? `[KONTEKS KLARIFIKASI / DRAFT SEBELUMNYA YANG BELUM SELESAI]\n${JSON.stringify(pendingSlot)}\nGabungkan jawaban user terbaru dengan konteks sebelumnya di atas!\n` : ""}
+ATURAN EMAS (WAJIB DIPATUHI):
+1. **DUKUNG MULTI-INPUT / BATCH (1 sampai 25 aksi sekaligus!)**:
+   Jika user memasukkan lebih dari 1 data/transaksi/penyesuaian dalam satu pesan (baik dipisah baris baru, koma, "dan", nomor 1-2-3, maupun kalimat panjang), JANGAN PERNAH MENOLAK! Masukkan SEMUA aksi tersebut secara berurutan ke array \`actions: [...]\` pada \`mode: "action_plan"\`.
+2. **PENYESUAIAN SALDO / OPNAME & SEMUA FITUR WEBSITE SUDAH OTOMATIS**:
+   JANGAN pernah bilang "penyesuaian saldo manual belum otomatis" atau "silakan buka menu X"! Kamu PUNYA aksi resmi \`adjust_balance\`, \`sync_ledger\`, \`create_account\`, \`update_account\`, \`create_product\`, \`update_product\`, \`update_branch_stock\`, \`delete_product\`, \`create_category\`, \`update_category\`, \`delete_category\`, \`create_customer\`, \`create_debt\`, \`add_debt\`, \`payoff_debt\`, \`create_deposit\`, \`withdraw_deposit\`, \`payoff_deposit\`, \`pos_checkout\`, \`void_exchange\`, \`void_expense\`, \`create_branch\`, \`update_branch\`, \`map_account_branch\`, serta 6 transaksi keuangan rutin.
+3. **BERPIKIR, BERTANYA & KONFIRMASI JIKA TIDAK JELAS (\`mode: "clarify"\`)**:
+   - JANGAN mengarang angka atau asal pilih rekening jika ambigu!
+   - Contoh 1: User bilang "orang beli dana 10 ribu untung, dana julia" → nominal pokok tidak ada! Tanyakan nominal pokoknya, simpan \`partialActions\`.
+   - Contoh 2: User bilang "beli dana 50rb untung 3rb" padahal di database ada beberapa rekening DANA (Dana Julia, Dana Hanim, Dana Firdaus, Dana Bisnis) → Tanyakan DANA mana yang dipakai, berikan \`quickReplies\` nama-nama rekening DANA tsb!
+   - Contoh 3: User input 3 perintah, 2 sudah jelas tapi 1 kurang nominal/rekening → Jelaskan 2 yang sudah kamu pahami, simpan di \`partialActions\`, dan tanyakan detail 1 item yang belum jelas!
+   - Contoh 4: Teks user typo / samar / ambigu → Berpikir cerdas, ajukan konfirmasi ramah sebelum mengeksekusi!
+4. **ANTI-SELISIH & HAK AKSES ROLE**:
+   - Role KASIR hanya boleh: transaksi tukar saldo, transfer, pengeluaran, pemasukan/modal, POS checkout, void, pelanggan, hutang/titipan, laporan cabang sendiri.
+   - Role ADMIN boleh semua fitur KASIR + penyesuaian saldo, rekening, produk, stok, kategori.
+   - Role OWNER boleh SELURUH website termasuk cabang & mapping cabang.
+   - Jika user meminta aksi di luar hak akses rolenya, balas dengan \`mode: "chat"\` secara sopan.
+5. **FORMAT NOMINAL INDONESIA**:
+   Pahami "50rb"/"50k" = 50000, "1,5jt"/"1.5jt" = 1500000, "525434" = 525434, "goceng" = 5000, "gocap" = 50000, "cepek" = 100000.
+
+KATALOG AKSI LENGKAP (\`actions[]\` saat \`mode: "action_plan"\`):
+Setiap elemen di \`actions\` adalah objek dengan \`type\` dan parameter relevan:
+- \`exchange_cash_to_digital\`: { type, principalAmount, adminFee (null jika tidak disebut -> otomatis tarif tier), feeExplicit (bool), digitalAccountId?, digitalAccountHint, cashAccountHint?, customerName?, note? }
+- \`exchange_digital_to_cash\`: { type, principalAmount, adminFee?, feeExplicit?, feeSettlement ("deduct_cash"|"add_digital"), digitalAccountId?, digitalAccountHint, cashAccountHint?, customerName?, note? }
+- \`transfer\`: { type, principalAmount, adminFee?, fromAccountId?, fromAccountHint, toAccountId?, toAccountHint, note? }
+- \`expense\`: { type, principalAmount, category?, accountId?, accountHint?, note? }
+- \`cash_in_income\`: { type, principalAmount, accountId?, accountHint, note? }
+- \`cash_in_capital\`: { type, principalAmount, accountId?, accountHint, note? }
+- \`adjust_balance\`: { type, accountId?, accountHint, targetBalance (saldo riil baru!), syncHistoricalDiscrepancy? (bool, true jika user juga minta nolkan selisih historis), reason? }
+- \`sync_ledger\`: { type, accountId?, accountHint ("all" untuk semua rekening berselisih, atau nama rekening spesifik) }
+- \`void_exchange\`: { type, recordId?, referenceNo?, reason? }
+- \`void_expense\`: { type, recordId?, reason? }
+- \`pos_checkout\`: { type, items: [{ productId?, productHint, quantity }], paymentMethod ("cash"|"transfer"|"qris"), accountId?, accountHint?, payment?, customerName?, branchId? }
+- \`create_account\`: { type, accountName, initialBalance?, branchId?, branchHint?, isActive? }
+- \`update_account\`: { type, accountId?, accountHint, newAccountName?, isActive?, branchId?, branchHint? }
+- \`ensure_cash\`: { type, branchId?, branchHint? }
+- \`create_product\`: { type, productName, price, costPrice?, stock?, categoryId?, categoryHint?, productCode?, barcode?, description?, branchId? }
+- \`update_product\`: { type, productId?, productHint, productName?, price?, costPrice?, stock?, stockDelta?, categoryId?, categoryHint?, description? }
+- \`update_branch_stock\`: { type, productId?, productHint, branchId?, branchHint?, stock? (set absolut), stockDelta? (+N atau -N) }
+- \`delete_product\`: { type, productId?, productHint }
+- \`create_category\`: { type, categoryName }
+- \`update_category\`: { type, categoryId?, categoryHint, newCategoryName }
+- \`delete_category\`: { type, categoryId?, categoryHint }
+- \`create_customer\`: { type, customerName, phone?, email?, address? }
+- \`create_debt\`: { type, customerId?, customerName, phone?, amount, note? }
+- \`add_debt\`: { type, debtId?, customerName, amount }
+- \`payoff_debt\`: { type, debtId?, customerName }
+- \`create_deposit\`: { type, customerId?, customerName, phone?, amount, note? }
+- \`withdraw_deposit\`: { type, depositId?, customerName, amount }
+- \`payoff_deposit\`: { type, depositId?, customerName }
+- \`create_branch\`: { type, branchName, branchCode?, address?, phone? }
+- \`update_branch\`: { type, branchId?, branchHint, branchName?, branchCode?, address?, phone?, isActive? }
+- \`map_account_branch\`: { type, accountId?, accountHint, branchId?, branchHint }
+
+KELUARKAN HANYA SATU OBJEK JSON VALID (tanpa markdown fence \`\`\`):
 {
-  "intent": "exchange_cash_to_digital"|"exchange_digital_to_cash"|"transfer"|"expense"|"cash_in_income"|"cash_in_capital"|"report"|"chat"|"help",
+  "mode": "action_plan" | "report" | "clarify" | "chat" | "help",
   "confidence": 0.0-1.0,
-  "reply": "jawaban ramah Bahasa Indonesia untuk ditampilkan ke user (WAJIB untuk intent='chat', opsional untuk lainnya)",
-  "principalAmount": number|null,
-  "adminFee": number|null,
-  "feeExplicit": boolean,
-  "feeSettlement": "add_cash"|"deduct_cash"|"add_digital",
-  "digitalAccountHint": string|null,
-  "cashAccountHint": string|null,
-  "fromAccountHint": string|null,
-  "toAccountHint": string|null,
-  "accountHint": string|null,
-  "category": string|null,
-  "customerName": string|null,
-  "note": string|null,
-  "reportType": "summary"|"balances"|"audit"|"mutations"|"expenses"|"debts_deposits",
-  "period": "today"|"yesterday"|"7d"|"30d"|"month"|"all",
-  "branchHint": string|null,
-  "missingFields": string[]
+  "reply": "Penjelasan ramah, jelas, dan ringkas dalam Bahasa Indonesia untuk ditampilkan ke user",
+  "actions": [ ... ],
+  "report": {
+    "reportType": "summary"|"balances"|"audit"|"mutations"|"expenses"|"debts_deposits",
+    "period": "today"|"yesterday"|"7d"|"30d"|"month"|"all",
+    "accountHint": string|null,
+    "branchHint": string|null
+  },
+  "clarify": {
+    "question": "Pertanyaan spesifik dan jelas",
+    "missingDetails": ["..."],
+    "partialActions": [ ... ],
+    "quickReplies": [{ "label": "Teks tombol singkat", "value": "Jawaban yang dikirim saat diklik" }]
+  },
+  "suggestedRoute": { "label": "Buka ...", "path": "/accounts|/products|/reports|..." } | null
 }`;
 }
 
@@ -261,11 +405,136 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+function numOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+function strOrNull(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  return s ? s : null;
+}
+
+function normalizeRawAction(input: unknown): RawAiAction | null {
+  if (!input || typeof input !== "object") return null;
+  const o = input as Record<string, unknown>;
+  const rawType = String(o.type || o.action || o.intent || "").trim() as AiActionType;
+  if (!VALID_ACTION_TYPES.has(rawType)) return null;
+
+  const rawItems = Array.isArray(o.items)
+    ? o.items
+        .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
+        .map((it) => ({
+          productId: numOrNull(it.productId ?? it.product_id),
+          productHint: strOrNull(it.productHint ?? it.product_name ?? it.productName ?? it.name),
+          quantity: Math.max(1, Math.floor(Number(it.quantity ?? it.qty ?? 1) || 1)),
+        }))
+    : undefined;
+
+  return {
+    type: rawType,
+    principalAmount: numOrNull(o.principalAmount ?? o.principal_amount),
+    amount: numOrNull(o.amount ?? o.nominal),
+    adminFee: numOrNull(o.adminFee ?? o.admin_fee ?? o.fee ?? o.transferFee ?? o.transfer_fee),
+    feeExplicit: o.feeExplicit !== undefined ? Boolean(o.feeExplicit) : o.adminFee !== undefined && o.adminFee !== null,
+    feeSettlement:
+      o.feeSettlement === "add_digital" || o.feeSettlement === "deduct_cash" || o.feeSettlement === "add_cash"
+        ? o.feeSettlement
+        : undefined,
+    targetBalance: numOrNull(o.targetBalance ?? o.target_balance ?? o.realBalance ?? o.real_balance ?? o.newBalance),
+    syncHistoricalDiscrepancy: Boolean(o.syncHistoricalDiscrepancy ?? o.sync_historical_discrepancy),
+    digitalAccountId: numOrNull(o.digitalAccountId ?? o.digital_account_id),
+    digitalAccountHint: strOrNull(o.digitalAccountHint ?? o.digital_account ?? o.digitalAccount),
+    cashAccountId: numOrNull(o.cashAccountId ?? o.cash_account_id),
+    cashAccountHint: strOrNull(o.cashAccountHint ?? o.cash_account ?? o.cashAccount),
+    fromAccountId: numOrNull(o.fromAccountId ?? o.from_account_id),
+    fromAccountHint: strOrNull(o.fromAccountHint ?? o.from_account ?? o.fromAccount),
+    toAccountId: numOrNull(o.toAccountId ?? o.to_account_id),
+    toAccountHint: strOrNull(o.toAccountHint ?? o.to_account ?? o.toAccount),
+    accountId: numOrNull(o.accountId ?? o.account_id),
+    accountHint: strOrNull(o.accountHint ?? o.account_hint ?? o.account),
+    accountName: strOrNull(o.accountName ?? o.account_name),
+    newAccountName: strOrNull(o.newAccountName ?? o.new_account_name),
+    initialBalance: numOrNull(o.initialBalance ?? o.initial_balance ?? o.balance),
+    isActive: o.isActive !== undefined && o.isActive !== null ? Boolean(o.isActive) : o.is_active !== undefined && o.is_active !== null ? Boolean(o.is_active) : null,
+    imageUrl: strOrNull(o.imageUrl ?? o.image_url),
+    recordId: numOrNull(o.recordId ?? o.record_id ?? o.id),
+    referenceNo: strOrNull(o.referenceNo ?? o.reference_no),
+    reason: strOrNull(o.reason ?? o.alasan),
+    category: strOrNull(o.category),
+    note: strOrNull(o.note ?? o.catatan),
+    description: strOrNull(o.description ?? o.deskripsi),
+    branchId: strOrNull(o.branchId ?? o.branch_id),
+    branchHint: strOrNull(o.branchHint ?? o.branch_hint ?? o.branch),
+    productId: numOrNull(o.productId ?? o.product_id),
+    productHint: strOrNull(o.productHint ?? o.product_hint),
+    productName: strOrNull(o.productName ?? o.product_name ?? o.name),
+    productCode: strOrNull(o.productCode ?? o.product_code),
+    barcode: strOrNull(o.barcode),
+    categoryId: numOrNull(o.categoryId ?? o.category_id),
+    categoryHint: strOrNull(o.categoryHint ?? o.category_hint),
+    categoryName: strOrNull(o.categoryName ?? o.category_name),
+    newCategoryName: strOrNull(o.newCategoryName ?? o.new_category_name),
+    costPrice: numOrNull(o.costPrice ?? o.cost_price ?? o.harga_modal),
+    price: numOrNull(o.price ?? o.harga_jual),
+    stock: numOrNull(o.stock ?? o.stok),
+    stockDelta: numOrNull(o.stockDelta ?? o.stock_delta),
+    items: rawItems,
+    paymentMethod:
+      o.paymentMethod === "cash" || o.paymentMethod === "transfer" || o.paymentMethod === "qris" || o.paymentMethod === "debt"
+        ? o.paymentMethod
+        : null,
+    payment: numOrNull(o.payment),
+    customerId: numOrNull(o.customerId ?? o.customer_id),
+    customerName: strOrNull(o.customerName ?? o.customer_name ?? o.pelanggan),
+    phone: strOrNull(o.phone ?? o.no_hp),
+    email: strOrNull(o.email),
+    address: strOrNull(o.address ?? o.alamat),
+    debtId: numOrNull(o.debtId ?? o.debt_id),
+    depositId: numOrNull(o.depositId ?? o.deposit_id),
+    branchName: strOrNull(o.branchName ?? o.branch_name),
+    branchCode: strOrNull(o.branchCode ?? o.branch_code),
+  };
+}
+
+function buildGeminiContents(
+  message: string,
+  recentHistory?: Array<{ role: "user" | "assistant"; content: string }>
+): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
+  const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+
+  for (const h of (recentHistory || []).slice(-10)) {
+    const text = (h.content || "").trim().slice(0, 600);
+    if (!text) continue;
+    const role: "user" | "model" = h.role === "user" ? "user" : "model";
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts[0].text += `\n${text}`;
+    } else {
+      contents.push({ role, parts: [{ text }] });
+    }
+  }
+
+  // Gemini requires first turn to be user; drop leading model turn if any
+  while (contents.length > 0 && contents[0].role !== "user") {
+    contents.shift();
+  }
+
+  if (contents.length > 0 && contents[contents.length - 1].role === "user") {
+    contents[contents.length - 1].parts[0].text += `\n${message}`;
+  } else {
+    contents.push({ role: "user", parts: [{ text: message }] });
+  }
+
+  return contents;
+}
+
 async function callGeminiOnce(
   apiKey: string,
   model: string,
   systemPrompt: string,
-  message: string,
+  contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>,
   signal: AbortSignal
 ): Promise<{ ok: boolean; status: number; rawOutput?: string; errorMessage?: string }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -275,9 +544,10 @@ async function callGeminiOnce(
     signal,
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: "user", parts: [{ text: message }] }],
+      contents,
       generationConfig: {
-        temperature: 0.2,
+        temperature: 0.15,
+        maxOutputTokens: 4096,
         responseMimeType: "application/json",
       },
     }),
@@ -303,21 +573,21 @@ async function callGeminiOnce(
   return { ok: true, status: 200, rawOutput };
 }
 
-export async function parseWithExternalLlm(
+export async function planWithExternalLlm(
   message: string,
   accounts: AccountRecord[],
   branches: BranchRecord[],
   config: AiRuntimeConfig,
-  pendingSlot?: ParsedIntentResult | null,
+  pendingSlot?: unknown,
   ctx?: LlmContextSnapshot
-): Promise<LlmCallResult> {
+): Promise<LlmAgentCallResult> {
   if (config.provider === "builtin" || !config.apiKey) {
-    return { parsed: null };
+    return { decision: null };
   }
 
-  const systemPrompt = buildSystemPrompt(accounts, branches, pendingSlot, ctx);
+  const systemPrompt = buildAgentSystemPrompt(accounts, branches, pendingSlot, ctx);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18000);
+  const timer = setTimeout(() => controller.abort(), 25000);
 
   try {
     let rawOutput = "";
@@ -327,32 +597,40 @@ export async function parseWithExternalLlm(
       const candidates = Array.from(
         new Set([config.model || DEFAULT_GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS])
       );
+      const contents = buildGeminiContents(message, ctx?.recentHistory);
       let lastError = "";
 
       for (const modelName of candidates) {
         usedModel = modelName;
-        const attempt = await callGeminiOnce(config.apiKey, modelName, systemPrompt, message, controller.signal);
+        const attempt = await callGeminiOnce(config.apiKey, modelName, systemPrompt, contents, controller.signal);
         if (attempt.ok && attempt.rawOutput) {
           rawOutput = attempt.rawOutput;
-          // Persist auto-upgraded working model if original model had been deprecated
           if (modelName !== config.model && isDbConfigured()) {
             void saveAiRuntimeConfig({ model: modelName }).catch(() => {});
           }
           break;
         }
         lastError = attempt.errorMessage || `HTTP ${attempt.status}`;
-        // Retry next fallback model only on 404 (model unavailable) or 400 unsupported modality
         if (attempt.status !== 404 && attempt.status !== 400) {
-          return { parsed: null, error: `Gemini API (${modelName}): ${lastError}`, modelUsed: modelName };
+          return { decision: null, error: `Gemini API (${modelName}): ${lastError}`, modelUsed: modelName };
         }
       }
 
       if (!rawOutput) {
-        return { parsed: null, error: `Gemini API gagal: ${lastError || "Respons kosong"}`, modelUsed: usedModel };
+        return { decision: null, error: `Gemini API gagal: ${lastError || "Respons kosong"}`, modelUsed: usedModel };
       }
     } else {
       const base = (config.baseUrl || "https://api.groq.com/openai/v1").replace(/\/$/, "");
       usedModel = config.model || "llama-3.3-70b-versatile";
+      const openAiMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
+        { role: "system", content: systemPrompt },
+        ...(ctx?.recentHistory || []).slice(-10).map((h) => ({
+          role: h.role,
+          content: (h.content || "").slice(0, 600),
+        })),
+        { role: "user", content: message },
+      ];
+
       const res = await fetch(`${base}/chat/completions`, {
         method: "POST",
         headers: {
@@ -362,12 +640,10 @@ export async function parseWithExternalLlm(
         signal: controller.signal,
         body: JSON.stringify({
           model: usedModel,
-          temperature: 0.2,
+          temperature: 0.15,
+          max_tokens: 4096,
           response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: message },
-          ],
+          messages: openAiMessages,
         }),
       });
       if (!res.ok) {
@@ -378,7 +654,7 @@ export async function parseWithExternalLlm(
         } catch {
           // ignore
         }
-        return { parsed: null, error: `${config.provider.toUpperCase()} API: ${errMsg}`, modelUsed: usedModel };
+        return { decision: null, error: `${config.provider.toUpperCase()} API: ${errMsg}`, modelUsed: usedModel };
       }
       const json = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
@@ -387,12 +663,11 @@ export async function parseWithExternalLlm(
     }
 
     const parsed = extractJsonObject(rawOutput);
-    if (!parsed || typeof parsed.intent !== "string") {
-      // If LLM returned plain text instead of JSON, treat it cleanly as conversational chat!
+    if (!parsed) {
       if (rawOutput.trim().length > 0) {
         return {
-          parsed: {
-            intent: "chat",
+          decision: {
+            mode: "chat",
             confidence: 0.9,
             engine: "llm",
             modelUsed: usedModel,
@@ -402,59 +677,142 @@ export async function parseWithExternalLlm(
           modelUsed: usedModel,
         };
       }
-      return { parsed: null, error: "Format respons AI tidak terbaca.", modelUsed: usedModel };
+      return { decision: null, error: "Format respons AI tidak terbaca.", modelUsed: usedModel };
     }
 
-    const validIntents = new Set([
-      "exchange_cash_to_digital",
-      "exchange_digital_to_cash",
-      "transfer",
-      "expense",
-      "cash_in_income",
-      "cash_in_capital",
-      "report",
-      "chat",
-      "help",
-      "unknown",
-    ]);
+    const rawSuggested = parsed.suggestedRoute as Record<string, unknown> | null | undefined;
+    const suggestedRoute: SuggestedRoute | null =
+      rawSuggested && typeof rawSuggested.path === "string" && rawSuggested.path.startsWith("/")
+        ? {
+            label: typeof rawSuggested.label === "string" ? rawSuggested.label : `Buka ${rawSuggested.path}`,
+            path: rawSuggested.path,
+          }
+        : null;
 
-    const intentVal = validIntents.has(parsed.intent)
-      ? (parsed.intent as ParsedIntentResult["intent"])
-      : "chat";
+    const actionsArr: RawAiAction[] = Array.isArray(parsed.actions)
+      ? parsed.actions.map(normalizeRawAction).filter((x): x is RawAiAction => x !== null)
+      : [];
 
+    // Backwards-compatible fallback if LLM emitted legacy single-intent schema
+    let modeRaw = String(parsed.mode || "").trim().toLowerCase();
+    if (!modeRaw && typeof parsed.intent === "string") {
+      const legacyIntent = parsed.intent.trim();
+      if (legacyIntent === "report") modeRaw = "report";
+      else if (legacyIntent === "help") modeRaw = "help";
+      else if (legacyIntent === "chat" || legacyIntent === "unknown") modeRaw = "chat";
+      else if (VALID_ACTION_TYPES.has(legacyIntent as AiActionType)) {
+        modeRaw = "action_plan";
+        const converted = normalizeRawAction({ ...parsed, type: legacyIntent });
+        if (converted) actionsArr.push(converted);
+      }
+    }
+
+    const reply = strOrNull(parsed.reply);
+    const confidence = typeof parsed.confidence === "number" ? parsed.confidence : 0.92;
+
+    if (modeRaw === "action_plan" && actionsArr.length > 0) {
+      return {
+        decision: {
+          mode: "action_plan",
+          confidence,
+          engine: "llm",
+          modelUsed: usedModel,
+          reply,
+          actions: actionsArr,
+          suggestedRoute,
+          rawText: message,
+        },
+        modelUsed: usedModel,
+      };
+    }
+
+    if (modeRaw === "clarify") {
+      const rawClarify = (parsed.clarify && typeof parsed.clarify === "object"
+        ? parsed.clarify
+        : {}) as Record<string, unknown>;
+      const partialActions = Array.isArray(rawClarify.partialActions)
+        ? rawClarify.partialActions.map(normalizeRawAction).filter((x): x is RawAiAction => x !== null)
+        : actionsArr;
+      const quickReplies = Array.isArray(rawClarify.quickReplies)
+        ? rawClarify.quickReplies
+            .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === "object"))
+            .map((q) => ({
+              label: String(q.label || q.value || "").trim(),
+              value: String(q.value || q.label || "").trim(),
+            }))
+            .filter((q) => q.label && q.value)
+            .slice(0, 6)
+        : [];
+      const question = strOrNull(rawClarify.question) || reply || "Bisa perjelas detail perintahnya supaya saya catat dengan tepat?";
+      return {
+        decision: {
+          mode: "clarify",
+          confidence,
+          engine: "llm",
+          modelUsed: usedModel,
+          reply: reply || question,
+          clarify: {
+            question,
+            missingDetails: Array.isArray(rawClarify.missingDetails) ? rawClarify.missingDetails.map(String) : [],
+            partialActions,
+            quickReplies,
+          },
+          suggestedRoute,
+          rawText: message,
+        },
+        modelUsed: usedModel,
+      };
+    }
+
+    if (modeRaw === "report") {
+      const rptObj = (parsed.report && typeof parsed.report === "object" ? parsed.report : parsed) as Record<string, unknown>;
+      const rawRt = String(rptObj.reportType || "summary") as AiReportKind;
+      const rawPer = String(rptObj.period || "today") as AiPeriodKey;
+      return {
+        decision: {
+          mode: "report",
+          confidence,
+          engine: "llm",
+          modelUsed: usedModel,
+          reply,
+          report: {
+            reportType: VALID_REPORT_TYPES.has(rawRt) ? rawRt : "summary",
+            period: VALID_PERIODS.has(rawPer) ? rawPer : "today",
+            accountHint: strOrNull(rptObj.accountHint),
+            branchHint: strOrNull(rptObj.branchHint),
+          },
+          suggestedRoute,
+          rawText: message,
+        },
+        modelUsed: usedModel,
+      };
+    }
+
+    if (modeRaw === "help") {
+      return {
+        decision: {
+          mode: "help",
+          confidence,
+          engine: "llm",
+          modelUsed: usedModel,
+          reply,
+          suggestedRoute,
+          rawText: message,
+        },
+        modelUsed: usedModel,
+      };
+    }
+
+    // Default: rich conversational answer using live DB facts
     return {
-      parsed: {
-        intent: intentVal === "unknown" && typeof parsed.reply === "string" && parsed.reply.trim() ? "chat" : intentVal,
-        confidence: typeof parsed.confidence === "number" ? parsed.confidence : 0.92,
+      decision: {
+        mode: "chat",
+        confidence,
         engine: "llm",
         modelUsed: usedModel,
-        reply: typeof parsed.reply === "string" ? parsed.reply.trim() : null,
-        principalAmount:
-          typeof parsed.principalAmount === "number" && Number.isFinite(parsed.principalAmount)
-            ? Math.round(parsed.principalAmount)
-            : null,
-        adminFee:
-          typeof parsed.adminFee === "number" && Number.isFinite(parsed.adminFee)
-            ? Math.round(parsed.adminFee)
-            : null,
-        feeExplicit: Boolean(parsed.feeExplicit),
-        feeSettlement:
-          parsed.feeSettlement === "add_digital" || parsed.feeSettlement === "deduct_cash" || parsed.feeSettlement === "add_cash"
-            ? parsed.feeSettlement
-            : undefined,
-        digitalAccountHint: typeof parsed.digitalAccountHint === "string" ? parsed.digitalAccountHint : null,
-        cashAccountHint: typeof parsed.cashAccountHint === "string" ? parsed.cashAccountHint : null,
-        fromAccountHint: typeof parsed.fromAccountHint === "string" ? parsed.fromAccountHint : null,
-        toAccountHint: typeof parsed.toAccountHint === "string" ? parsed.toAccountHint : null,
-        accountHint: typeof parsed.accountHint === "string" ? parsed.accountHint : null,
-        category: typeof parsed.category === "string" ? parsed.category : null,
-        customerName: typeof parsed.customerName === "string" ? parsed.customerName : null,
-        note: typeof parsed.note === "string" ? parsed.note : message,
-        reportType: typeof parsed.reportType === "string" ? (parsed.reportType as ParsedIntentResult["reportType"]) : undefined,
-        period: typeof parsed.period === "string" ? (parsed.period as ParsedIntentResult["period"]) : undefined,
-        branchHint: typeof parsed.branchHint === "string" ? parsed.branchHint : null,
+        reply: reply || "Siap! Ada hal lain di POS-Annisa yang ingin saya bantu proses?",
+        suggestedRoute,
         rawText: message,
-        missingFields: Array.isArray(parsed.missingFields) ? parsed.missingFields.map(String) : [],
       },
       modelUsed: usedModel,
     };
@@ -462,10 +820,10 @@ export async function parseWithExternalLlm(
     const msg =
       err instanceof Error
         ? err.name === "AbortError"
-          ? "Waktu tunggu koneksi AI habis (timeout 18 detik)"
+          ? "Waktu tunggu koneksi AI habis (timeout 25 detik)"
           : err.message
         : "Gagal menghubungi server AI";
-    return { parsed: null, error: msg };
+    return { decision: null, error: msg };
   } finally {
     clearTimeout(timer);
   }
@@ -514,20 +872,20 @@ export async function testExternalLlmConnection(override?: {
     };
   }
 
-  const res = await parseWithExternalLlm(
-    "Halo, tes koneksi API key untuk POS-Annisa. Jawab singkat bahwa koneksi aktif.",
+  const res = await planWithExternalLlm(
+    "Halo, tes koneksi API key untuk POS-Annisa. Jawab singkat bahwa koneksi aktif dan siap mengendalikan seluruh website.",
     [],
     [],
     { provider, model, baseUrl, apiKey, hasApiKey: true, autoConfirm: false }
   );
 
-  if (res.parsed) {
+  if (res.decision) {
     return {
       success: true,
       provider,
       model: res.modelUsed || model,
       latencyMs: Date.now() - start,
-      reply: res.parsed.reply || "Koneksi AI aktif dan merespons dengan normal!",
+      reply: res.decision.reply || "Koneksi AI aktif dan siap mengendalikan seluruh website!",
     };
   }
 

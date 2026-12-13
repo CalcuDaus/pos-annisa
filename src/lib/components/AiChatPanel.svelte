@@ -26,6 +26,8 @@
     ShoppingCart,
     Wallet,
     Zap,
+    ExternalLink,
+    Layers,
   } from "lucide-svelte";
   import { API_URL, getStoredToken } from "$lib/api";
   import { auth } from "$lib/stores/auth.svelte";
@@ -73,7 +75,7 @@
   let recognition: any = null;
 
   let chatScrollEl = $state<HTMLDivElement | null>(null);
-  let inputEl = $state<HTMLInputElement | null>(null);
+  let inputEl = $state<HTMLTextAreaElement | null>(null);
 
   let sessionId = $derived(
     auth.user ? `pos-ai-${auth.user.id}` : "pos-ai-guest"
@@ -164,7 +166,8 @@
         // Restore pending clarification slot if the last assistant message was a clarify card
         const lastMsg = messages[messages.length - 1];
         if (lastMsg?.role === "assistant" && lastMsg.payload?.kind === "clarify") {
-          activePendingSlot = lastMsg.payload.clarify?.partialIntent || null;
+          activePendingSlot =
+            lastMsg.payload.clarify?.partialIntent || lastMsg.payload.clarify || null;
         } else {
           activePendingSlot = null;
         }
@@ -181,7 +184,10 @@
     const text = (customText ?? inputText).trim();
     if (!text || isSending) return;
 
-    if (!customText) inputText = "";
+    if (!customText) {
+      inputText = "";
+      if (inputEl) inputEl.style.height = "auto";
+    }
     isSending = true;
 
     const optimisticUserMsg = {
@@ -219,13 +225,20 @@
         ];
 
         if (assistantMessage?.payload?.kind === "clarify") {
-          activePendingSlot = assistantMessage.payload.clarify?.partialIntent || null;
+          activePendingSlot =
+            assistantMessage.payload.clarify?.partialIntent ||
+            assistantMessage.payload.clarify ||
+            null;
         } else {
           activePendingSlot = null;
         }
 
-        // If auto-confirm committed immediately, refresh global balances & accounts!
-        if (assistantMessage?.payload?.draft?.status === "committed") {
+        // If auto-confirm committed immediately (single draft or action plan), refresh global balances & data!
+        if (
+          assistantMessage?.payload?.draft?.status === "committed" ||
+          assistantMessage?.payload?.plan?.status === "committed" ||
+          assistantMessage?.payload?.plan?.status === "partial"
+        ) {
           ui.notifyDataChanged();
           onDataMutated?.();
           await loadStatus();
@@ -357,6 +370,151 @@
           }
         : m
     );
+  }
+
+  function togglePlanItem(msg: any, itemId: string) {
+    const plan = msg.payload?.plan;
+    if (!plan || plan.status !== "draft") return;
+    const nextItems = (plan.items || []).map((it: any) =>
+      it.itemId === itemId ? { ...it, enabled: !it.enabled } : it
+    );
+    const enabledItems = nextItems.filter((it: any) => it.enabled);
+    const nextPlan = {
+      ...plan,
+      items: nextItems,
+      totalEnabled: enabledItems.length,
+      executableCount: enabledItems.filter((it: any) => it.canExecute).length,
+      hasErrors: enabledItems.some((it: any) => it.errors && it.errors.length > 0),
+    };
+    messages = messages.map((m) =>
+      m.id === msg.id ? { ...m, payload: { ...m.payload, plan: nextPlan } } : m
+    );
+  }
+
+  function dismissPlan(msg: any) {
+    const plan = msg.payload?.plan;
+    if (!plan) return;
+    messages = messages.map((m) =>
+      m.id === msg.id
+        ? { ...m, payload: { ...m.payload, plan: { ...plan, status: "cancelled" } } }
+        : m
+    );
+  }
+
+  async function commitPlan(msg: any) {
+    const plan = msg.payload?.plan;
+    if (!plan || plan.status !== "draft" || committingId) return;
+    const runnableCount = (plan.items || []).filter((it: any) => it.enabled && it.canExecute).length;
+    if (runnableCount === 0) {
+      alertError("Tidak Ada Aksi Siap", "Pilih minimal 1 aksi yang valid tanpa error untuk dijalankan.");
+      return;
+    }
+
+    committingId = plan.planId;
+    try {
+      const res = await fetch(`${API_URL}/api/v1/ai/commit-plan`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          plan,
+          messageId: msg.id > 0 ? msg.id : undefined,
+        }),
+      });
+      const json = await res.json();
+      if (json?.data?.plan) {
+        messages = messages.map((m) =>
+          m.id === msg.id
+            ? { ...m, payload: { ...m.payload, plan: json.data.plan } }
+            : m
+        );
+      }
+      if (json?.success) {
+        ui.notifyDataChanged();
+        onDataMutated?.();
+        await loadStatus();
+        if (json.data?.failedCount > 0) {
+          alertError(
+            "Sebagian Berhasil",
+            json.message || "Beberapa aksi berhasil dan sebagian gagal. Cek rincian pada kartu."
+          );
+        }
+      } else {
+        alertError("Gagal Menjalankan Aksi", json?.error?.message || "Validasi gagal.");
+      }
+    } catch (err: any) {
+      alertError("Kesalahan Jaringan", err.message || "Gagal menjalankan rencana aksi.");
+    } finally {
+      committingId = null;
+    }
+  }
+
+  async function voidPlanItem(msg: any, item: any) {
+    const plan = msg.payload?.plan;
+    const resObj = item?.result;
+    if (!plan || !resObj?.recordId || !resObj?.recordType || voidingId) return;
+
+    const { value: reason, isConfirmed } = await Swal.fire({
+      title: "Batalkan (VOID) Item Ini?",
+      text: "Saldo semua rekening dan catatan laba/pengeluaran untuk item ini akan dikembalikan seperti semula (Selisih Rp 0).",
+      input: "text",
+      inputValue: "Salah input via Chat AI",
+      inputPlaceholder: "Alasan pembatalan (min. 3 karakter)...",
+      showCancelButton: true,
+      confirmButtonColor: "#dc2626",
+      confirmButtonText: "Ya, Batalkan (VOID)",
+      cancelButtonText: "Tutup",
+      background: "var(--modal-bg, #221a1a)",
+      color: "var(--text-main, #fdf6f2)",
+      inputValidator: (v) => (!v || v.trim().length < 3 ? "Isi alasan minimal 3 karakter" : undefined),
+    });
+
+    if (!isConfirmed || !reason) return;
+    voidingId = item.itemId;
+    try {
+      const res = await fetch(`${API_URL}/api/v1/ai/void-plan-item`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          recordType: resObj.recordType,
+          recordId: resObj.recordId,
+          itemId: item.itemId,
+          reason: reason.trim(),
+          messageId: msg.id > 0 ? msg.id : undefined,
+          plan,
+        }),
+      });
+      const json = await res.json();
+      if (json?.success) {
+        if (json.data?.plan) {
+          messages = messages.map((m) =>
+            m.id === msg.id ? { ...m, payload: { ...m.payload, plan: json.data.plan } } : m
+          );
+        }
+        ui.notifyDataChanged();
+        onDataMutated?.();
+        await loadStatus();
+        alertSuccess("Berhasil Dibatalkan", json.message || "Saldo telah dikembalikan.");
+      } else {
+        alertError("Gagal VOID", json?.error?.message || "Tidak dapat membatalkan item.");
+      }
+    } catch (err: any) {
+      alertError("Kesalahan", err.message);
+    } finally {
+      voidingId = null;
+    }
+  }
+
+  function handleComposerKeydown(e: KeyboardEvent) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  }
+
+  function autoResizeComposer() {
+    if (!inputEl) return;
+    inputEl.style.height = "auto";
+    inputEl.style.height = `${Math.min(120, Math.max(40, inputEl.scrollHeight))}px`;
   }
 
   async function voidCommittedDraft(msg: any) {
@@ -571,7 +729,7 @@
           </span>
         </div>
         <span class="ai-subtitle">
-          Catat transaksi & minta laporan pakai chat • <strong>Validasi Selisih Rp 0</strong>
+          Kontrol penuh website, input banyak data sekaligus & laporan • <strong>Validasi Selisih Rp 0</strong>
         </span>
       </div>
     </div>
@@ -645,43 +803,42 @@
     {:else if messages.length === 0}
       <div class="ai-welcome-box">
         <div class="welcome-badge">
-          <ShieldCheck size={14} /> DOUBLE-ENTRY ANTI-SELISIH
+          <ShieldCheck size={14} /> FULL-WEBSITE AI COPILOT • ANTI-SELISIH RP 0
         </div>
-        <h4>Cukup ketik seperti chat biasa, beres tanpa selisih!</h4>
+        <h4>Kelola seluruh POS-Annisa langsung dari chat!</h4>
         <p>
-          Setiap transaksi dicek <strong>saldo sebelum → sesudah</strong> dan diverifikasi agar
-          <strong>Selisih = Rp 0</strong> sebelum masuk pembukuan.
+          Bisa input <strong>1 atau banyak data sekaligus</strong> (transaksi, opname saldo, produk, stok, hutang, titipan, cabang, hingga laporan). Jika kurang jelas, AI akan <strong>bertanya & konfirmasi</strong> sebelum menyimpan.
         </p>
 
         <div class="welcome-examples-grid">
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("orang beli dana 100rb untung 10rb, dana julia")}
+            onclick={() => sendMessage("catat 2 transaksi: orang beli dana 100rb untung 5rb dana julia, dan pengeluaran makan kasir 20rb dari kas")}
           >
-            <span class="ex-tag ex-tag-coral">Beli Saldo (Cash)</span>
-            <strong>"orang beli dana 100rb untung 10rb, dana julia"</strong>
-            <small>Dana Julia -100rb, Kas Tunai +110rb, Untung +10rb</small>
+            <span class="ex-tag ex-tag-coral">Multi-Input Sekaligus</span>
+            <strong>"catat 2 transaksi: beli dana 100rb untung 5rb dana julia, dan makan kasir 20rb"</strong>
+            <small>Simulasi saldo berurutan + konfirmasi 1-klik untuk semua item</small>
           </button>
 
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("tarik tunai 200rb admin 5rb dana julia")}
+            onclick={() => sendMessage("lakukan penyesuaian di saldo dana julia, cek saldo saat ini dan bantu opname")}
           >
-            <span class="ex-tag ex-tag-peach">Tarik Tunai</span>
-            <strong>"tarik tunai 200rb admin 5rb dana julia"</strong>
-            <small>Dana Julia +200rb, Kas -195rb, Untung +5rb</small>
+            <span class="ex-tag ex-tag-peach">Opname & Rekening</span>
+            <strong>"sesuaikan saldo dana julia jadi 525434"</strong>
+            <small>Penyesuaian saldo riil + mutasi otomatis tanpa selisih</small>
           </button>
 
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("laporan keuangan hari ini")}
+            onclick={() => sendMessage("tampilkan daftar produk, stok, dan hutang pelanggan aktif saat ini")}
           >
-            <span class="ex-tag ex-tag-green">Laporan Keuangan</span>
-            <strong>"laporan keuangan hari ini"</strong>
-            <small>Omzet, laba bersih, saldo rekening & status selisih</small>
+            <span class="ex-tag ex-tag-green">Produk, Stok & Hutang</span>
+            <strong>"tambah produk / atur stok / catat hutang pelanggan"</strong>
+            <small>Kontrol katalog, pelanggan, hutang & titipan langsung via chat</small>
           </button>
 
           <button
@@ -689,9 +846,9 @@
             class="example-card"
             onclick={() => sendMessage("cek selisih dan saldo semua rekening")}
           >
-            <span class="ex-tag ex-tag-amber">Audit Anti-Selisih</span>
+            <span class="ex-tag ex-tag-amber">Laporan & Audit</span>
             <strong>"cek selisih dan saldo semua rekening"</strong>
-            <small>Cocokkan saldo real vs buku mutasi semua akun</small>
+            <small>Omzet, laba bersih, audit buku mutasi & ekspor WhatsApp/CSV</small>
           </button>
         </div>
       </div>
@@ -720,13 +877,21 @@
 
             <!-- 1. CLARIFICATION CARD -->
             {#if msg.payload?.kind === "clarify" && msg.payload.clarify}
+              {@const clr = msg.payload.clarify}
               <div class="rich-card clarify-card">
                 <div class="clarify-header">
                   <AlertCircle size={15} />
-                  <span>Pilih nominal cepat atau ketik langsung di bawah:</span>
+                  <span>{clr.partialActions?.length ? `AI menangkap ${clr.partialActions.length} perintah sementara — lengkapi detailnya:` : "Pilih jawaban cepat atau ketik detail langsung di bawah:"}</span>
                 </div>
+                {#if clr.missingDetails && clr.missingDetails.length > 0}
+                  <div class="clarify-missing-list">
+                    {#each clr.missingDetails as md}
+                      <span class="clarify-missing-chip">• {md}</span>
+                    {/each}
+                  </div>
+                {/if}
                 <div class="quick-reply-wrap">
-                  {#each msg.payload.clarify.quickReplies as qr}
+                  {#each clr.quickReplies as qr}
                     <button
                       type="button"
                       class="quick-reply-btn"
@@ -736,6 +901,218 @@
                       {qr.label}
                     </button>
                   {/each}
+                </div>
+              </div>
+            {/if}
+
+            <!-- 1B. FULL-WEBSITE ACTION PLAN CARD (Single OR Multi-Item Batch!) -->
+            {#if msg.payload?.kind === "plan" && msg.payload.plan}
+              {@const plan = msg.payload.plan}
+              {@const runnableCount = (plan.items || []).filter((it: any) => it.enabled && it.canExecute).length}
+              <div
+                class="rich-card plan-card"
+                class:draft-committed={plan.status === "committed"}
+                class:draft-voided={plan.status === "cancelled"}
+              >
+                <div class="draft-top-bar">
+                  <div class="plan-head-left">
+                    <div class="draft-title">
+                      <Layers size={14} style="display:inline; vertical-align:-2px; margin-right:4px;" />
+                      {plan.title}
+                    </div>
+                    <div class="draft-subtitle">{plan.summary}</div>
+                  </div>
+                  {#if plan.status === "committed"}
+                    <span class="status-pill pill-success">
+                      <CheckCircle2 size={12} /> TEREKSEKUSI
+                    </span>
+                  {:else if plan.status === "partial"}
+                    <span class="status-pill pill-warn">
+                      <AlertTriangle size={12} /> SEBAGIAN
+                    </span>
+                  {:else if plan.status === "cancelled"}
+                    <span class="status-pill pill-muted">DIBATALKAN</span>
+                  {:else if !plan.hasErrors && runnableCount > 0}
+                    <span class="status-pill pill-success">
+                      <ShieldCheck size={12} /> Siap • Selisih Rp 0
+                    </span>
+                  {:else}
+                    <span class="status-pill pill-danger">
+                      <AlertTriangle size={12} /> Perlu Dicek
+                    </span>
+                  {/if}
+                </div>
+
+                <!-- PLAN ITEMS LIST -->
+                <div class="plan-items-list">
+                  {#each plan.items as item (item.itemId)}
+                    <div
+                      class="plan-item-row"
+                      class:item-disabled={!item.enabled || item.status === "skipped"}
+                      class:item-committed={item.status === "committed"}
+                      class:item-failed={item.status === "failed"}
+                      class:item-voided={item.status === "voided"}
+                    >
+                      <div class="plan-item-head">
+                        {#if plan.status === "draft" && plan.items.length > 1}
+                          <input
+                            type="checkbox"
+                            class="plan-item-check"
+                            checked={item.enabled}
+                            onchange={() => togglePlanItem(msg, item.itemId)}
+                            aria-label="Pilih aksi {item.index}"
+                          />
+                        {/if}
+                        <span class="plan-badge badge-{item.tone || 'primary'}">
+                          {#if plan.items.length > 1}#{item.index} · {/if}{item.badge}
+                        </span>
+                        <span class="plan-item-title">{item.title}</span>
+                        {#if item.status === "committed"}
+                          <span class="mini-status ms-ok">✓ Selesai</span>
+                        {:else if item.status === "failed"}
+                          <span class="mini-status ms-err">✕ Gagal</span>
+                        {:else if item.status === "skipped"}
+                          <span class="mini-status ms-muted">Dilewati</span>
+                        {:else if item.status === "voided"}
+                          <span class="mini-status ms-muted">VOID</span>
+                        {/if}
+                      </div>
+
+                      <div class="plan-item-sub">{item.subtitle}</div>
+
+                      {#if item.impacts && item.impacts.length > 0}
+                        <div class="plan-impacts">
+                          {#each item.impacts as imp}
+                            <div class="impact-row">
+                              <div class="impact-acc">
+                                <span class="impact-name">{imp.accountName}</span>
+                                {#if imp.willCreate}
+                                  <span class="mini-tag mini-tag-info">Dibuat otomatis</span>
+                                {:else if imp.willReactivate}
+                                  <span class="mini-tag mini-tag-info">Diaktifkan</span>
+                                {/if}
+                              </div>
+                              <div class="impact-math font-mono">
+                                <span class="math-before">{formatRp(imp.before)}</span>
+                                <ArrowRight size={11} class="math-arrow" />
+                                <strong class="math-after" class:text-danger={imp.after < 0}>{formatRp(imp.after)}</strong>
+                                <span class="math-delta" class:delta-in={imp.delta > 0} class:delta-out={imp.delta < 0}>
+                                  ({formatSignedRp(imp.delta)})
+                                </span>
+                              </div>
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+
+                      {#if item.details && item.details.length > 0}
+                        <div class="plan-details-grid">
+                          {#each item.details as det}
+                            <div class="plan-detail-chip">
+                              <span class="pd-label">{det.label}:</span>
+                              <strong
+                                class="pd-val"
+                                class:text-success={det.tone === "success"}
+                                class:text-danger={det.tone === "danger"}
+                                class:text-primary={det.tone === "primary"}
+                              >
+                                {det.value}
+                              </strong>
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+
+                      {#if item.errors && item.errors.length > 0 && item.status === "pending"}
+                        <div class="draft-alert draft-alert-error" style="margin-top:0.35rem; margin-bottom:0;">
+                          <AlertTriangle size={13} />
+                          <div>
+                            {#each item.errors as e}
+                              <div>{e}</div>
+                            {/each}
+                          </div>
+                        </div>
+                      {/if}
+
+                      {#if item.warnings && item.warnings.length > 0 && item.status === "pending"}
+                        <div class="draft-alert draft-alert-warn" style="margin-top:0.35rem; margin-bottom:0;">
+                          <AlertCircle size={13} />
+                          <div>
+                            {#each item.warnings as w}
+                              <div>{w}</div>
+                            {/each}
+                          </div>
+                        </div>
+                      {/if}
+
+                      {#if item.result?.error}
+                        <div class="draft-alert draft-alert-error" style="margin-top:0.35rem; margin-bottom:0;">
+                          <AlertTriangle size={13} />
+                          <div>{item.result.error}</div>
+                        </div>
+                      {/if}
+
+                      {#if item.status === "committed" && item.result}
+                        <div class="plan-item-committed-bar">
+                          <span class="committed-ref font-mono">
+                            {item.result.referenceNo ? `Ref: ${item.result.referenceNo}` : "Tersimpan"}
+                            {#if item.result.message} • {item.result.message}{/if}
+                          </span>
+                          {#if item.result.recordType === "exchange" || item.result.recordType === "expense"}
+                            <button
+                              type="button"
+                              class="btn btn-danger-outline btn-xs"
+                              disabled={voidingId === item.itemId}
+                              onclick={() => voidPlanItem(msg, item)}
+                            >
+                              <Undo2 size={12} />
+                              {voidingId === item.itemId ? "VOID..." : "VOID"}
+                            </button>
+                          {/if}
+                        </div>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+
+                <!-- PLAN FOOTER ACTIONS -->
+                <div class="draft-actions">
+                  {#if plan.status === "draft"}
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-sm"
+                      disabled={runnableCount === 0 || committingId === plan.planId}
+                      onclick={() => commitPlan(msg)}
+                    >
+                      <CheckCircle2 size={14} />
+                      {committingId === plan.planId
+                        ? "Menjalankan..."
+                        : plan.items.length > 1
+                          ? `Konfirmasi & Jalankan (${runnableCount} Aksi)`
+                          : "Konfirmasi & Jalankan"}
+                    </button>
+
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      disabled={committingId === plan.planId}
+                      onclick={() => dismissPlan(msg)}
+                    >
+                      Batal
+                    </button>
+                  {/if}
+
+                  {#if plan.suggestedRoute?.path}
+                    <a
+                      href={plan.suggestedRoute.path}
+                      class="btn btn-outline btn-sm"
+                      style="margin-left: auto;"
+                      onclick={() => onClose?.()}
+                    >
+                      <ExternalLink size={12} />
+                      {plan.suggestedRoute.label}
+                    </a>
+                  {/if}
                 </div>
               </div>
             {/if}
@@ -1205,6 +1582,19 @@
                 </div>
               </div>
             {/if}
+            <!-- 5. OPTIONAL QUICK NAVIGATION CHIP (on chat / help messages) -->
+            {#if msg.payload?.suggestedRoute?.path && (msg.payload?.kind === "chat" || msg.payload?.kind === "help")}
+              <div style="margin-top: 0.35rem;">
+                <a
+                  href={msg.payload.suggestedRoute.path}
+                  class="quick-reply-btn route-chip-link"
+                  onclick={() => onClose?.()}
+                >
+                  <ExternalLink size={12} />
+                  {msg.payload.suggestedRoute.label}
+                </a>
+              </div>
+            {/if}
           </div>
         </div>
       {/each}
@@ -1260,16 +1650,18 @@
         </button>
       {/if}
 
-      <input
+      <textarea
         bind:this={inputEl}
         bind:value={inputText}
-        type="text"
-        class="composer-input"
+        rows="1"
+        class="composer-input composer-textarea"
         placeholder={activePendingSlot
-          ? "Ketik nominal pokoknya (misal: 100rb) atau 'batal'..."
-          : "Ketik transaksi / laporan (misal: orang beli dana 100rb untung 10rb, dana julia)..."}
+          ? "Jawab klarifikasi di atas atau ketik 'batal'..."
+          : "Ketik 1 atau banyak perintah sekaligus (transaksi, opname saldo, produk, hutang, laporan)..."}
         disabled={isSending}
-      />
+        onkeydown={handleComposerKeydown}
+        oninput={autoResizeComposer}
+      ></textarea>
 
       <button type="submit" class="send-btn" disabled={isSending || !inputText.trim()}>
         <Send size={16} />
@@ -1982,6 +2374,223 @@
     border-color: var(--palette-coral);
   }
 
+  .route-chip-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    text-decoration: none;
+  }
+
+  .clarify-missing-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-bottom: 0.5rem;
+  }
+
+  .clarify-missing-chip {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 6px;
+    padding: 0.16rem 0.45rem;
+  }
+
+  /* FULL-WEBSITE ACTION PLAN CARD */
+  .plan-head-left {
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+
+  .plan-items-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .plan-item-row {
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 0.55rem 0.65rem;
+    transition: opacity 0.15s ease, border-color 0.15s ease;
+    min-width: 0;
+  }
+
+  .plan-item-row.item-disabled {
+    opacity: 0.52;
+  }
+
+  .plan-item-row.item-committed {
+    border-color: rgba(16, 185, 129, 0.4);
+  }
+
+  .plan-item-row.item-failed {
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+
+  .plan-item-row.item-voided {
+    opacity: 0.65;
+  }
+
+  .plan-item-head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.2rem;
+  }
+
+  .plan-item-check {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--palette-coral);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .plan-badge {
+    font-size: 0.65rem;
+    font-weight: 800;
+    padding: 0.12rem 0.42rem;
+    border-radius: 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .badge-primary {
+    background: rgba(218, 101, 86, 0.16);
+    color: var(--palette-coral);
+  }
+
+  .badge-success {
+    background: rgba(16, 185, 129, 0.15);
+    color: var(--success);
+  }
+
+  .badge-warning {
+    background: rgba(245, 158, 11, 0.16);
+    color: #d97706;
+  }
+
+  .badge-danger {
+    background: rgba(239, 68, 68, 0.15);
+    color: var(--danger);
+  }
+
+  .badge-info {
+    background: rgba(59, 130, 246, 0.15);
+    color: #3b82f6;
+  }
+
+  .plan-item-title {
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--text-main);
+    overflow-wrap: anywhere;
+    flex: 1 1 130px;
+  }
+
+  .mini-status {
+    font-size: 0.66rem;
+    font-weight: 800;
+    padding: 0.1rem 0.42rem;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .ms-ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--success);
+  }
+
+  .ms-err {
+    background: rgba(239, 68, 68, 0.16);
+    color: var(--danger);
+  }
+
+  .ms-muted {
+    background: rgba(148, 163, 184, 0.18);
+    color: var(--text-muted);
+  }
+
+  .plan-item-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.38;
+    overflow-wrap: anywhere;
+  }
+
+  .plan-impacts {
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px dashed var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .plan-details-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.32rem;
+    margin-top: 0.4rem;
+  }
+
+  .plan-detail-chip {
+    font-size: 0.71rem;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 7px;
+    padding: 0.18rem 0.48rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .pd-label {
+    color: var(--text-muted);
+  }
+
+  .pd-val {
+    color: var(--text-main);
+  }
+
+  .plan-item-committed-bar {
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px dashed rgba(16, 185, 129, 0.28);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .btn-xs {
+    padding: 0.2rem 0.5rem;
+    font-size: 0.68rem;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .composer-textarea {
+    resize: none;
+    height: auto;
+    min-height: 42px;
+    max-height: 120px;
+    padding: 0.6rem 0.85rem;
+    line-height: 1.35;
+    overflow-y: auto;
+  }
+
   /* REPORT CARD */
   .report-kpi-grid {
     display: grid;
@@ -2385,9 +2994,10 @@
     }
 
     .composer-input {
-      height: 40px;
+      min-height: 40px;
+      height: auto;
       font-size: 16px;
-      padding: 0 0.7rem;
+      padding: 0.5rem 0.7rem;
     }
 
     .voice-btn, .send-btn {
@@ -2440,8 +3050,10 @@
     }
 
     .composer-input {
-      height: 36px;
+      min-height: 36px;
+      height: auto;
       font-size: 0.84rem;
+      padding: 0.42rem 0.7rem;
     }
 
     .voice-btn, .send-btn {

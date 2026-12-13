@@ -23,6 +23,22 @@ import {
 } from "../../types/schema";
 import { getBranches } from "../branches";
 
+export function detectBankIconUrl(accountName: string): string | null {
+  const lower = (accountName || "").toLowerCase();
+  if (lower.includes("dana bisnis")) return "/bank-icons/dana-bisnis.svg";
+  if (lower.includes("dana")) return "/bank-icons/dana.svg";
+  if (lower.includes("gopay") || lower.includes("go-pay")) return "/bank-icons/gopay.svg";
+  if (lower.includes("ovo")) return "/bank-icons/ovo.svg";
+  if (lower.includes("seabank") || lower.includes("sea bank")) return "/bank-icons/seabank.svg";
+  if (lower.includes("superbank") || lower.includes("super bank")) return "/bank-icons/superbank.svg";
+  if (/\bbni\b/.test(lower)) return "/bank-icons/bni.svg";
+  if (/\bbri\b/.test(lower) || lower.includes("brilink")) return "/bank-icons/bri.svg";
+  if (/\bbca\b/.test(lower)) return "/bank-icons/bca.svg";
+  if (lower.includes("mandiri") || lower.includes("livin")) return "/bank-icons/mandiri.svg";
+  if (isCashAccountName(accountName)) return "/bank-icons/kas.svg";
+  return null;
+}
+
 function resolveBranchName(branchId: string, branches: BranchRecord[]): string {
   if (branchId === "all") return "Tergabung (Semua Cabang)";
   const found = branches.find((b) => b.id === branchId);
@@ -316,6 +332,225 @@ export async function executeCashInTransaction(input: ExecuteCashInInput): Promi
   }
 }
 
+export interface ExecuteBalanceAdjustmentInput {
+  accountId: number;
+  targetBalance: number;
+  reason?: string;
+  syncHistoricalDiscrepancy?: boolean;
+  clientTxId?: string;
+}
+
+export interface ExecuteBalanceAdjustmentResult {
+  success: boolean;
+  data?: {
+    mutationId?: number;
+    syncMutationId?: number;
+    referenceNo: string;
+    account: { id: number; name: string; before: number; delta: number; after: number };
+    historicalSynced: number;
+    discrepancyAfter: number;
+    idempotentReplay?: boolean;
+  };
+  error?: { code: string; message: string };
+}
+
+export async function executeBalanceAdjustment(
+  input: ExecuteBalanceAdjustmentInput
+): Promise<ExecuteBalanceAdjustmentResult> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+
+  const accountId = Number(input.accountId);
+  const targetBalance = Math.round(Number(input.targetBalance));
+  const reason = (input.reason || "").trim();
+
+  if (!Number.isFinite(targetBalance) || targetBalance < 0) {
+    return {
+      success: false,
+      error: { code: "VALIDATION_ERROR", message: "Saldo tujuan penyesuaian harus angka >= Rp 0." },
+    };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+  try {
+    const cached = await checkIdempotency<ExecuteBalanceAdjustmentResult>(tx, input.clientTxId);
+    if (cached && cached.success && cached.data) {
+      await tx.rollback();
+      return { ...cached, data: { ...cached.data, idempotentReplay: true } };
+    }
+
+    const accRes = await tx.execute({
+      sql: "SELECT * FROM accounts WHERE id = ? LIMIT 1",
+      args: [accountId],
+    });
+    if (!accRes.rows[0]) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Rekening tidak ditemukan" } };
+    }
+
+    const acc = mapAccountRow(accRes.rows[0] as Record<string, unknown>);
+    const ledgerRes = await tx.execute({
+      sql: `SELECT COALESCE(SUM(CASE WHEN mutation_type = 'in' THEN amount ELSE -amount END), 0) AS ledger_balance
+            FROM account_mutations
+            WHERE account_id = ?`,
+      args: [accountId],
+    });
+    const currentLedger = toNum(ledgerRes.rows[0]?.ledger_balance);
+    const historicalDiscrepancy = acc.balance - currentLedger;
+    const now = new Date().toISOString();
+
+    let syncMutationId: number | undefined;
+    let historicalSynced = 0;
+
+    if (input.syncHistoricalDiscrepancy && historicalDiscrepancy !== 0) {
+      const syncType = historicalDiscrepancy > 0 ? "in" : "out";
+      const syncAbs = Math.abs(historicalDiscrepancy);
+      const syncInsert = await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, note, created_at)
+              VALUES (?, ?, ?, ?, 'ledger_sync', ?, ?)`,
+        args: [
+          accountId,
+          syncType,
+          syncAbs,
+          acc.balance,
+          `Sinkronisasi selisih historis buku mutasi (${acc.account_name})`,
+          now,
+        ],
+      });
+      syncMutationId = Number(syncInsert.lastInsertRowid);
+      historicalSynced = historicalDiscrepancy;
+    }
+
+    const delta = targetBalance - acc.balance;
+    let mutationId: number | undefined;
+
+    if (delta !== 0) {
+      await tx.execute({
+        sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+        args: [targetBalance, now, accountId],
+      });
+
+      const mutType = delta > 0 ? "in" : "out";
+      const absDelta = Math.abs(delta);
+      const noteText =
+        reason ||
+        `Penyesuaian / Opname Saldo (${acc.account_name}: Rp ${acc.balance.toLocaleString("id-ID")} → Rp ${targetBalance.toLocaleString("id-ID")})`;
+
+      const mutInsert = await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, note, created_at)
+              VALUES (?, ?, ?, ?, 'adjustment', ?, ?)`,
+        args: [accountId, mutType, absDelta, targetBalance, noteText, now],
+      });
+      mutationId = Number(mutInsert.lastInsertRowid);
+    }
+
+    const afterLedgerRes = await tx.execute({
+      sql: `SELECT COALESCE(SUM(CASE WHEN mutation_type = 'in' THEN amount ELSE -amount END), 0) AS ledger_balance
+            FROM account_mutations
+            WHERE account_id = ?`,
+      args: [accountId],
+    });
+    const ledgerAfter = toNum(afterLedgerRes.rows[0]?.ledger_balance);
+    const discrepancyAfter = targetBalance - ledgerAfter;
+    const refNo = mutationId
+      ? `ADJ-${mutationId}`
+      : syncMutationId
+        ? `SYNC-${syncMutationId}`
+        : `ADJ-NOOP-${accountId}`;
+
+    const result: ExecuteBalanceAdjustmentResult = {
+      success: true,
+      data: {
+        mutationId,
+        syncMutationId,
+        referenceNo: refNo,
+        account: {
+          id: acc.id,
+          name: acc.account_name,
+          before: acc.balance,
+          delta,
+          after: targetBalance,
+        },
+        historicalSynced,
+        discrepancyAfter,
+      },
+    };
+
+    await saveIdempotency(tx, input.clientTxId, result);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
+export async function executeCreateAccount(input: {
+  account_name: string;
+  balance?: number;
+  image_url?: string | null;
+  is_active?: boolean;
+  branch_id?: string;
+}): Promise<{ success: boolean; data?: AccountRecord; error?: { code: string; message: string } }> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+  const accountName = (input.account_name || "").trim();
+  if (!accountName) {
+    return { success: false, error: { code: "VALIDATION_ERROR", message: "Nama rekening wajib diisi" } };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+  try {
+    const balance = Math.max(0, Math.round(Number(input.balance) || 0));
+    const imageUrl = input.image_url !== undefined ? input.image_url : detectBankIconUrl(accountName);
+    const isActive = input.is_active ?? true;
+    const branchId = input.branch_id || "all";
+    const now = new Date().toISOString();
+
+    const insertRes = await tx.execute({
+      sql: `INSERT INTO accounts (account_name, balance, image_url, is_active, branch_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      args: [accountName, balance, imageUrl, isActive ? 1 : 0, branchId, now, now],
+    });
+
+    const newId = Number(insertRes.lastInsertRowid);
+
+    if (balance > 0) {
+      await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+              VALUES (?, 'in', ?, ?, 'initial', ?, ?, ?)`,
+        args: [newId, balance, balance, newId, `Saldo Awal Pendaftaran Rekening: ${accountName}`, now],
+      });
+    }
+
+    await tx.commit();
+
+    return {
+      success: true,
+      data: {
+        id: newId,
+        account_name: accountName,
+        balance,
+        image_url: imageUrl,
+        is_active: isActive,
+        branch_id: branchId,
+        created_at: now,
+        updated_at: now,
+      },
+    };
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
 export async function ensureCashAccountForBranch(branchId = "all"): Promise<{
   account: AccountRecord;
   created: boolean;
@@ -425,59 +660,7 @@ const createAccountHandler = async ({
     branch_id?: string;
   };
 }) => {
-  try {
-    if (!isDbConfigured()) {
-      return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
-    }
-
-    const db = await getDb();
-    const tx = await db.transaction("write");
-    try {
-      const accountName = body.account_name.trim();
-      const balance = Number(body.balance) || 0;
-      const imageUrl = body.image_url || null;
-      const isActive = body.is_active ?? true;
-      const branchId = body.branch_id || "all";
-      const now = new Date().toISOString();
-
-      const insertRes = await tx.execute({
-        sql: `INSERT INTO accounts (account_name, balance, image_url, is_active, branch_id, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [accountName, balance, imageUrl, isActive ? 1 : 0, branchId, now, now],
-      });
-
-      const newId = Number(insertRes.lastInsertRowid);
-
-      if (balance > 0) {
-        await tx.execute({
-          sql: `INSERT INTO account_mutations
-                (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
-                VALUES (?, 'in', ?, ?, 'initial', ?, ?, ?)`,
-          args: [newId, balance, balance, newId, `Saldo Awal Pendaftaran Rekening: ${accountName}`, now],
-        });
-      }
-
-      await tx.commit();
-
-      const newAccount: AccountRecord = {
-        id: newId,
-        account_name: accountName,
-        balance,
-        image_url: imageUrl,
-        is_active: isActive,
-        branch_id: branchId,
-        created_at: now,
-        updated_at: now,
-      };
-
-      return { success: true, data: newAccount };
-    } catch (err) {
-      await tx.rollback();
-      throw err;
-    }
-  } catch (err) {
-    return { success: false, error: formatDbError(err) };
-  }
+  return executeCreateAccount(body);
 };
 
 export const accountsModule = new Elysia({ prefix: "/accounts" })
@@ -736,6 +919,26 @@ export const accountsModule = new Elysia({ prefix: "/accounts" })
       return { success: false, error: formatDbError(err) };
     }
   })
+  .post(
+    "/:id/adjust-balance",
+    async ({ params, body }) => {
+      return executeBalanceAdjustment({
+        accountId: Number(params.id),
+        targetBalance: Number(body.targetBalance),
+        reason: body.reason,
+        syncHistoricalDiscrepancy: body.syncHistoricalDiscrepancy,
+        clientTxId: body.clientTxId,
+      });
+    },
+    {
+      body: t.Object({
+        targetBalance: t.Numeric(),
+        reason: t.Optional(t.String()),
+        syncHistoricalDiscrepancy: t.Optional(t.Boolean()),
+        clientTxId: t.Optional(t.String()),
+      }),
+    }
+  )
   .post(
     "/transfer",
     async ({ body }) => {

@@ -1,6 +1,6 @@
 import type { AccountRecord, BranchRecord } from "../../types/models";
 import { isCashAccountName } from "../../config/accounting";
-import type { AiPeriodKey, AiReportKind, ParsedIntentResult } from "./types";
+import type { AiPeriodKey, AiReportKind, ParsedIntentResult, RawAiAction } from "./types";
 
 interface AmountToken {
   value: number;
@@ -608,4 +608,91 @@ export function parseIndonesianPosIntent(
     engine: "builtin",
     rawText: text,
   };
+}
+
+/**
+ * Built-in multi-line / multi-item fallback parser supporting balance opname, ledger sync,
+ * and batched financial transactions even without external LLM.
+ */
+export function parseBuiltinMultiActions(
+  rawMessage: string,
+  accounts: AccountRecord[],
+  branches: BranchRecord[]
+): RawAiAction[] {
+  // Split by newlines or semicolons (only treat as batch if >= 1 valid action is parsed)
+  const segments = rawMessage
+    .split(/[\r\n;]+/)
+    .map((s) => s.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
+    .filter((s) => s.length >= 4);
+
+  const actions: RawAiAction[] = [];
+
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+
+    // 1. Balance adjustment / opname: "sesuaikan saldo dana julia jadi 525434" / "penyesuaian saldo dana julia real 525434"
+    const isAdjustBalance =
+      /\b(?:penyesuaian|sesuaikan|opname|ubah\s+saldo|set\s+saldo|koreksi\s+saldo|update\s+saldo|samakan\s+saldo|saldo\s+real|saldo\s+riil|saldo\s+asli|saldo\s+sebenarnya)\b/i.test(
+        lower
+      );
+    if (isAdjustBalance) {
+      const matchedAcc = matchAccountInText(seg, accounts);
+      const tokens = extractMoneyTokens(seg);
+      const targetVal = tokens.length > 0 ? tokens[tokens.length - 1].value : null;
+      if (matchedAcc && targetVal !== null && targetVal >= 0) {
+        actions.push({
+          type: "adjust_balance",
+          accountId: matchedAcc.id,
+          accountHint: matchedAcc.account_name,
+          targetBalance: targetVal,
+          syncHistoricalDiscrepancy: /\b(?:nolkan|sinkron|hilangkan\s+selisih|hapus\s+selisih)\b/i.test(lower),
+          reason: seg,
+        });
+        continue;
+      }
+    }
+
+    // 2. Historical ledger sync: "sinkronkan buku mutasi" / "nolkan selisih historis"
+    if (/\b(?:sinkron(?:kan)?\s+(?:buku|mutasi|selisih|audit)|nolkan\s+selisih|rapikan\s+selisih)\b/i.test(lower)) {
+      const matchedAcc = matchAccountInText(seg, accounts);
+      actions.push({
+        type: "sync_ledger",
+        accountId: matchedAcc?.id ?? null,
+        accountHint: matchedAcc ? matchedAcc.account_name : "all",
+      });
+      continue;
+    }
+
+    // 3. Standard built-in financial transactions
+    const parsed = parseIndonesianPosIntent(seg, accounts, branches, null);
+    if (
+      (parsed.intent === "exchange_cash_to_digital" ||
+        parsed.intent === "exchange_digital_to_cash" ||
+        parsed.intent === "transfer" ||
+        parsed.intent === "expense" ||
+        parsed.intent === "cash_in_income" ||
+        parsed.intent === "cash_in_capital") &&
+      (!parsed.missingFields || parsed.missingFields.length === 0) &&
+      parsed.principalAmount &&
+      parsed.principalAmount > 0
+    ) {
+      actions.push({
+        type: parsed.intent,
+        principalAmount: parsed.principalAmount,
+        adminFee: parsed.adminFee,
+        feeExplicit: parsed.feeExplicit,
+        feeSettlement: parsed.feeSettlement,
+        digitalAccountHint: parsed.digitalAccountHint,
+        cashAccountHint: parsed.cashAccountHint,
+        fromAccountHint: parsed.fromAccountHint,
+        toAccountHint: parsed.toAccountHint,
+        accountHint: parsed.accountHint,
+        category: parsed.category,
+        customerName: parsed.customerName,
+        note: parsed.note || seg,
+      });
+    }
+  }
+
+  return actions;
 }
