@@ -56,6 +56,19 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
             todayExpense: 0,
             todayProfit: 0,
             totalProfit: 0,
+            financialServiceFee: {
+              todayFee: 0,
+              todayCount: 0,
+              todayVolume: 0,
+              todayCashToDigitalFee: 0,
+              todayCashToDigitalCount: 0,
+              todayDigitalToCashFee: 0,
+              todayDigitalToCashCount: 0,
+              monthFee: 0,
+              monthCount: 0,
+              periodFee: 0,
+              periodCount: 0,
+            },
             dailyAverage: 0,
             breakdown: {
               income: [
@@ -78,6 +91,9 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
 
       const range = getWibRange(periodParam);
       const todayRange = getWibRange("today");
+      const monthRange = getWibRange("month");
+      const exchangeFetchStartIso =
+        monthRange.startIso < range.startIso ? monthRange.startIso : range.startIso;
 
       const db = await getDb();
       const [branches, accountsRes, depositsRes, salesRes, exchangeRes, incomesRes, expensesRes] = await Promise.all([
@@ -89,8 +105,8 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           args: [range.startIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT principal_amount, admin_fee, digital_account_id, cash_account_id, note, created_at FROM exchange_transactions WHERE created_at >= ? AND created_at <= ?",
-          args: [range.startIso, range.endIso],
+          sql: "SELECT type, principal_amount, admin_fee, digital_account_id, cash_account_id, note, created_at FROM exchange_transactions WHERE created_at >= ? AND created_at <= ?",
+          args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
           sql: "SELECT amount, source_type, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
@@ -134,20 +150,30 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const validSales = allSales.filter((s) => matchesBranch(s.branch_id, branchId));
 
       // Filter active (non-voided) exchanges by branch
-      const allActiveExchanges = exchangeRes.rows
+      const allFetchedExchanges = exchangeRes.rows
         .filter((r) => !isVoidedNote(toNullableStr(r.note)))
         .map((r) => {
           const digBranch = accountBranchMap.get(toNum(r.digital_account_id)) || "all";
           const cashBranch = accountBranchMap.get(toNum(r.cash_account_id)) || "all";
           const resolvedBranch = digBranch !== "all" ? digBranch : cashBranch;
           return {
+            type: toStr(r.type) === "digital_to_cash" ? "digital_to_cash" : "cash_to_digital",
             principal: toNum(r.principal_amount),
             fee: toNum(r.admin_fee),
             branch_id: resolvedBranch,
             created_at: toStr(r.created_at),
           };
         });
+      const allActiveExchanges = allFetchedExchanges.filter(
+        (e) => e.created_at >= range.startIso && e.created_at <= range.endIso
+      );
       const validExchanges = allActiveExchanges.filter((e) => matchesBranch(e.branch_id, branchId));
+      const monthExchanges = allFetchedExchanges.filter(
+        (e) =>
+          e.created_at >= monthRange.startIso &&
+          e.created_at <= monthRange.endIso &&
+          matchesBranch(e.branch_id, branchId)
+      );
 
       // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale!)
       const allIncomes = incomesRes.rows.map((r) => ({
@@ -209,7 +235,26 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       // Accurate TODAY metrics (WIB)
       const isToday = (iso: string) => iso >= todayRange.startIso && iso <= todayRange.endIso;
       const todaySales = validSales.filter((s) => isToday(s.created_at)).reduce((s, x) => s + x.total, 0);
-      const todayExFees = validExchanges.filter((e) => isToday(e.created_at)).reduce((s, x) => s + x.fee, 0);
+      const todayExList = allFetchedExchanges.filter(
+        (e) => isToday(e.created_at) && matchesBranch(e.branch_id, branchId)
+      );
+      const todayExFees = todayExList.reduce((s, x) => s + x.fee, 0);
+      const todayExVolume = todayExList.reduce((s, x) => s + x.principal, 0);
+      const todayC2D = todayExList.filter((e) => e.type === "cash_to_digital");
+      const todayD2C = todayExList.filter((e) => e.type === "digital_to_cash");
+      const financialServiceFee = {
+        todayFee: todayExFees,
+        todayCount: todayExList.length,
+        todayVolume: todayExVolume,
+        todayCashToDigitalFee: todayC2D.reduce((s, x) => s + x.fee, 0),
+        todayCashToDigitalCount: todayC2D.length,
+        todayDigitalToCashFee: todayD2C.reduce((s, x) => s + x.fee, 0),
+        todayDigitalToCashCount: todayD2C.length,
+        monthFee: monthExchanges.reduce((s, x) => s + x.fee, 0),
+        monthCount: monthExchanges.length,
+        periodFee: exchangeFeeAmount,
+        periodCount: validExchanges.length,
+      };
       const todayOtherInc = otherIncomeItems.filter((i) => isToday(i.created_at)).reduce((s, x) => s + x.amount, 0);
       const todayRetailProfit = allIncomes
         .filter((i) => i.source_type === "retail_sale" && isToday(i.created_at))
@@ -278,6 +323,7 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           todayExpense,
           todayProfit,
           totalProfit,
+          financialServiceFee,
           dailyAverage: totalInflow,
           periodLabel: range.label,
           breakdown: {

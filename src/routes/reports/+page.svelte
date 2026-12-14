@@ -15,7 +15,8 @@
     Globe,
     ShieldCheck,
     AlertTriangle,
-    Sparkles
+    Sparkles,
+    Coins
   } from "lucide-svelte";
   import { api } from "$lib/api";
   import { auth } from "$lib/stores/auth.svelte";
@@ -187,8 +188,36 @@
         </div>
         <div class="kpi-value">{formatRp(summaryData?.totalMoney || 0)}</div>
         <span class="kpi-sub">
-          {currentFilter === 'all' ? 'Terkonsolidasi 2 Cabang Toko' : `Khusus ${currentFilter === 'cabang-1' ? 'Toko 1 (Pusat)' : 'Toko 2 (Cabang)'}`}
+          {#if currentFilter === 'all'}
+            Terkonsolidasi {branch.branches.length || 2} Cabang Toko
+          {:else}
+            Khusus {branch.branches.find((b) => b.id === currentFilter)?.name || currentFilter}
+          {/if}
         </span>
+      </div>
+
+      <!-- Financial Service Fee Profit (Layanan Keuangan / Jasa Agen) -->
+      <div class="card kpi-card fee-summary-card">
+        <div class="kpi-top">
+          <span class="kpi-title">FEE UNTUNG LAYANAN KEUANGAN</span>
+          <div class="kpi-icon-wrap fee-icon-wrap">
+            <Coins size={18} />
+          </div>
+        </div>
+        <div class="kpi-value fee-value">
+          +{formatRp(summaryData?.financialServiceFee?.todayFee || 0)}
+        </div>
+        <span class="kpi-sub">
+          {#if (summaryData?.financialServiceFee?.todayCount || 0) > 0}
+            Hari ini ({summaryData.financialServiceFee.todayCount} trx) • Beli {formatRp(summaryData.financialServiceFee.todayCashToDigitalFee || 0)} · Tarik {formatRp(summaryData.financialServiceFee.todayDigitalToCashFee || 0)}
+          {:else}
+            Hari ini (0 transaksi jasa agen / tukar saldo)
+          {/if}
+        </span>
+        <div class="fee-month-row">
+          <span>Akumulasi Bulan Ini ({summaryData?.financialServiceFee?.monthCount || 0} trx)</span>
+          <strong class="font-mono">+{formatRp(summaryData?.financialServiceFee?.monthFee || 0)}</strong>
+        </div>
       </div>
 
       <!-- Today Income -->
@@ -518,6 +547,40 @@
     font-size: 0.72rem;
     color: var(--text-muted);
     margin-top: 0.4rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .fee-summary-card {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), rgba(235, 137, 91, 0.05));
+    border-color: rgba(245, 158, 11, 0.3);
+  }
+
+  .fee-icon-wrap {
+    color: #d97706;
+    background: rgba(245, 158, 11, 0.16);
+  }
+
+  .fee-value {
+    color: #d97706;
+  }
+
+  .fee-month-row {
+    margin-top: 0.65rem;
+    padding-top: 0.5rem;
+    border-top: 1px dashed rgba(245, 158, 11, 0.32);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.73rem;
+    color: var(--text-muted);
+  }
+
+  .fee-month-row strong {
+    color: var(--success);
+    font-weight: 800;
   }
 
   .breakdown-card {
