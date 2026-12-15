@@ -22,6 +22,7 @@ export interface TransactionLogItem {
   subtitle: string;
   amount: number;
   fee: number;
+  profit: number;
   direction: "in" | "out" | "neutral";
   accountLabel: string;
   paymentMethod: string | null;
@@ -34,6 +35,7 @@ export interface TransactionLogItem {
   saleDetail?: {
     invoice: string;
     total: number;
+    profit: number;
     payment: number;
     change: number;
     paymentMethod: string;
@@ -46,6 +48,7 @@ export interface TransactionLogItem {
       name: string;
       quantity: number;
       price: number;
+      profit: number;
       subtotal: number;
     }>;
   };
@@ -169,13 +172,13 @@ async function fetchTransactionLogs(options: {
   const saleIds = salesRes.rows.map((r) => toNum(r.id)).filter((id) => id > 0);
   const saleItemsMap = new Map<
     number,
-    Array<{ productId: number; name: string; quantity: number; price: number; subtotal: number }>
+    Array<{ productId: number; name: string; quantity: number; price: number; profit: number; subtotal: number }>
   >();
 
   if (saleIds.length > 0) {
     const placeholders = saleIds.map(() => "?").join(", ");
     const itemsRes = await db.execute({
-      sql: `SELECT si.sale_id, si.product_id, si.quantity, si.price, si.subtotal, p.name AS product_name
+      sql: `SELECT si.sale_id, si.product_id, si.quantity, si.cost_price, si.price, si.profit, si.subtotal, p.name AS product_name
             FROM sale_items si
             LEFT JOIN products p ON p.id = si.product_id
             WHERE si.sale_id IN (${placeholders})
@@ -186,11 +189,19 @@ async function fetchTransactionLogs(options: {
     for (const row of itemsRes.rows) {
       const sid = toNum(row.sale_id);
       const list = saleItemsMap.get(sid) || [];
+      const qty = toNum(row.quantity);
+      const price = toNum(row.price);
+      const costPrice = toNum(row.cost_price);
+      const itemProfit =
+        row.profit !== null && row.profit !== undefined
+          ? toNum(row.profit)
+          : (price - costPrice) * qty;
       list.push({
         productId: toNum(row.product_id),
         name: toStr(row.product_name, `Produk #${toNum(row.product_id)}`),
-        quantity: toNum(row.quantity),
-        price: toNum(row.price),
+        quantity: qty,
+        price,
+        profit: itemProfit,
         subtotal: toNum(row.subtotal),
       });
       saleItemsMap.set(sid, list);
@@ -216,6 +227,7 @@ async function fetchTransactionLogs(options: {
     const items = saleItemsMap.get(id) || [];
 
     const totalQty = items.reduce((s, it) => s + it.quantity, 0);
+    const saleProfit = items.reduce((s, it) => s + it.profit, 0);
     const previewNames = items
       .slice(0, 2)
       .map((it) => `${it.name} x${it.quantity}`)
@@ -238,6 +250,7 @@ async function fetchTransactionLogs(options: {
       subtitle: subtitleParts.join(" • "),
       amount: total,
       fee: 0,
+      profit: saleProfit,
       direction: "in",
       accountLabel: accountName,
       paymentMethod,
@@ -250,6 +263,7 @@ async function fetchTransactionLogs(options: {
       saleDetail: {
         invoice,
         total,
+        profit: saleProfit,
         payment,
         change,
         paymentMethod,
@@ -303,6 +317,7 @@ async function fetchTransactionLogs(options: {
       subtitle: subtitleParts.join(" • "),
       amount: principalAmount,
       fee: adminFee,
+      profit: adminFee,
       direction: "in",
       accountLabel,
       paymentMethod: isBuyDigital ? "Tunai → Digital" : "Digital → Tunai",
@@ -352,6 +367,7 @@ async function fetchTransactionLogs(options: {
       subtitle: subtitleParts.join(" • "),
       amount,
       fee: transferFee,
+      profit: 0,
       direction: "neutral",
       accountLabel,
       paymentMethod: "Transfer",
@@ -397,6 +413,7 @@ async function fetchTransactionLogs(options: {
       subtitle: subtitleParts.join(" • "),
       amount,
       fee: 0,
+      profit: 0,
       direction: "out",
       accountLabel: accountName || "Kas Operasional",
       paymentMethod: accountName || "Kas",
@@ -436,9 +453,11 @@ export const posModule = new Elysia({ prefix: "/pos" })
               totalCount: 0,
               salesCount: 0,
               salesTotal: 0,
+              salesProfitTotal: 0,
               exchangeCount: 0,
               exchangeVolume: 0,
               exchangeFeeTotal: 0,
+              netProfitTotal: 0,
               transferCount: 0,
               expenseCount: 0,
               expenseTotal: 0,
@@ -488,6 +507,11 @@ export const posModule = new Elysia({ prefix: "/pos" })
 
       const latest = latestPool.find((item) => !item.isVoided) || latestPool[0] || null;
 
+      const salesTotal = salesItems.reduce((sum, s) => sum + s.amount, 0);
+      const salesProfitTotal = salesItems.reduce((sum, s) => sum + s.profit, 0);
+      const exchangeFeeTotal = exchangeItems.reduce((sum, e) => sum + e.fee, 0);
+      const netProfitTotal = exchangeFeeTotal + salesProfitTotal;
+
       return {
         success: true,
         data: {
@@ -496,10 +520,12 @@ export const posModule = new Elysia({ prefix: "/pos" })
           summary: {
             totalCount: activeItems.length,
             salesCount: salesItems.length,
-            salesTotal: salesItems.reduce((sum, s) => sum + s.amount, 0),
+            salesTotal,
+            salesProfitTotal,
             exchangeCount: exchangeItems.length,
             exchangeVolume: exchangeItems.reduce((sum, e) => sum + e.amount, 0),
-            exchangeFeeTotal: exchangeItems.reduce((sum, e) => sum + e.fee, 0),
+            exchangeFeeTotal,
+            netProfitTotal,
             transferCount: transferItems.length,
             expenseCount: expenseItems.length,
             expenseTotal: expenseItems.reduce((sum, e) => sum + e.amount, 0),

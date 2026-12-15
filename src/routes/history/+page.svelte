@@ -31,9 +31,11 @@
     totalCount: 0,
     salesCount: 0,
     salesTotal: 0,
+    salesProfitTotal: 0,
     exchangeCount: 0,
     exchangeVolume: 0,
     exchangeFeeTotal: 0,
+    netProfitTotal: 0,
     transferCount: 0,
     expenseCount: 0,
     expenseTotal: 0,
@@ -151,7 +153,16 @@
         items = res.data.data.items || [];
         latestTx = res.data.data.latest || null;
         if (res.data.data.summary) {
-          summary = res.data.data.summary;
+          const s = res.data.data.summary;
+          summary = {
+            ...summary,
+            ...s,
+            salesProfitTotal: Number(s.salesProfitTotal || 0),
+            netProfitTotal:
+              s.netProfitTotal !== undefined
+                ? Number(s.netProfitTotal)
+                : Number(s.exchangeFeeTotal || 0) + Number(s.salesProfitTotal || 0),
+          };
         }
         currentPage = 1;
       } else {
@@ -345,6 +356,11 @@
       <span class="stat-label">Fee Tukar Saldo</span>
       <strong class="stat-value font-mono" style="color: var(--palette-peach);">+{formatRp(summary.exchangeFeeTotal)}</strong>
       <span class="stat-note">{summary.exchangeCount} transaksi</span>
+    </div>
+    <div class="card stat-mini stat-profit">
+      <span class="stat-label">Laba Bersih</span>
+      <strong class="stat-value font-mono amt-in">+{formatRp(summary.netProfitTotal)}</strong>
+      <span class="stat-note">Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}</span>
     </div>
   </div>
 
@@ -604,6 +620,12 @@
               <span>Kembalian</span>
               <strong class="font-mono amt-in">{formatRp(selectedTx.saleDetail.change)}</strong>
             </div>
+            {#if selectedTx.saleDetail.profit !== undefined}
+              <div class="detail-row">
+                <span>Untung Penjualan</span>
+                <strong class="font-mono amt-in">+{formatRp(selectedTx.saleDetail.profit)}</strong>
+              </div>
+            {/if}
           {/if}
 
           {#if selectedTx.type === "exchange" && selectedTx.exchangeDetail}
@@ -819,7 +841,7 @@
   /* Compact Summary Strip */
   .summary-strip {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.75rem;
   }
 
@@ -828,6 +850,12 @@
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
+    min-width: 0;
+  }
+
+  .stat-profit {
+    border-color: rgba(16, 185, 129, 0.32);
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(235, 137, 91, 0.04) 65%, var(--bg-card));
   }
 
   .stat-label {
@@ -1354,9 +1382,15 @@
     to { transform: rotate(360deg); }
   }
 
+  @media (max-width: 960px) {
+    .summary-strip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
   @media (max-width: 720px) {
     .summary-strip {
-      grid-template-columns: 1fr;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     .latest-right {
@@ -1396,6 +1430,12 @@
 
     .receipt-btn {
       display: none;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .summary-strip {
+      grid-template-columns: 1fr;
     }
   }
 </style>
