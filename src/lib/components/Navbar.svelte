@@ -199,8 +199,8 @@
     width: 28px;
     height: 28px;
     border-radius: var(--radius-sm);
-    background: linear-gradient(135deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.15));
-    color: var(--palette-coral);
+    background: rgba(56, 189, 248, 0.13);
+    color: var(--primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -262,11 +262,10 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    background: linear-gradient(135deg, rgba(218, 101, 86, 0.12), rgba(235, 137, 91, 0.08));
-    border: 1px solid rgba(218, 101, 86, 0.3);
+    background: rgba(56, 189, 248, 0.09);
+    border: 1px solid rgba(56, 189, 248, 0.24);
     padding: 0.38rem 0.78rem;
     border-radius: var(--radius-md);
-    box-shadow: var(--shadow-raised);
     flex-shrink: 0;
   }
 
@@ -298,15 +297,14 @@
     align-items: center;
     justify-content: center;
     gap: 0.4rem;
-    padding: 0.44rem 0.8rem;
+    padding: 0.44rem 0.82rem;
     border-radius: var(--radius-md);
-    border: 1px solid rgba(218, 101, 86, 0.35);
-    background: linear-gradient(135deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.14));
-    color: var(--palette-coral);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--primary);
     font-size: 0.78rem;
-    font-weight: 800;
+    font-weight: 700;
     cursor: pointer;
-    box-shadow: var(--shadow-raised);
     transition: all 0.2s ease;
     white-space: nowrap;
     flex-shrink: 0;
@@ -314,7 +312,7 @@
 
   .ai-nav-btn:hover,
   .ai-nav-btn.ai-nav-active {
-    background: linear-gradient(135deg, #da6556, #eb895b);
+    background: var(--primary-gradient);
     color: #fff;
     border-color: transparent;
     transform: translateY(-1px);
@@ -335,14 +333,13 @@
     width: 28px;
     height: 28px;
     border-radius: 999px;
-    background: linear-gradient(135deg, var(--palette-coral), var(--palette-peach));
+    background: var(--primary-gradient);
     color: #fff;
     font-size: 0.75rem;
     font-weight: 800;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 2px 6px rgba(218, 101, 86, 0.3);
   }
 
   .user-info-text {
@@ -369,9 +366,9 @@
   }
 
   .role-tag-owner {
-    background: rgba(235, 137, 91, 0.2);
-    color: #d97706;
-    border: 1px solid rgba(235, 137, 91, 0.4);
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--primary);
+    border: 1px solid rgba(56, 189, 248, 0.28);
   }
 
   .role-tag-admin {

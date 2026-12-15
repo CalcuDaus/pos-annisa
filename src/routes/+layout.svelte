@@ -118,19 +118,19 @@
     gap: 0.45rem;
     padding: 0.72rem 1.15rem;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    background: linear-gradient(135deg, #da6556 0%, #eb895b 100%);
+    border: 1px solid rgba(186, 230, 253, 0.3);
+    background: var(--primary-gradient);
     color: #fff;
     font-size: 0.84rem;
-    font-weight: 800;
+    font-weight: 700;
     cursor: pointer;
-    box-shadow: 0 10px 26px rgba(218, 101, 86, 0.45);
+    box-shadow: 0 8px 24px -4px rgba(14, 165, 233, 0.42);
     transition: transform 0.2s ease, box-shadow 0.2s ease;
   }
 
   .ai-fab-btn:hover {
     transform: translateY(-2px);
-    box-shadow: 0 14px 32px rgba(218, 101, 86, 0.55);
+    box-shadow: 0 12px 28px -4px rgba(14, 165, 233, 0.5);
   }
 
   .ai-drawer-backdrop {
@@ -140,8 +140,8 @@
     right: 0;
     bottom: 0;
     z-index: 44;
-    background: rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(3px);
+    background: rgba(2, 6, 23, 0.48);
+    backdrop-filter: blur(6px);
   }
 
   .ai-drawer-panel {
@@ -153,8 +153,10 @@
     max-width: 100%;
     z-index: 45;
     background: var(--bg-surface);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
     border-left: 1px solid var(--border-subtle);
-    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.35);
+    box-shadow: -12px 0 36px rgba(2, 6, 23, 0.35);
     display: flex;
     flex-direction: column;
     overflow: hidden;

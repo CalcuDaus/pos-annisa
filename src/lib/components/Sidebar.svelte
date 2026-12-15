@@ -158,7 +158,7 @@
         </p>
         <div style="display: flex; align-items: center; gap: 0.35rem; margin-top: 0.2rem; flex-wrap: wrap;">
           {#if auth.isOwner}
-            <span class="badge" style="background: rgba(235, 137, 91, 0.2); color: #d97706; font-size: 0.62rem; padding: 0.12rem 0.4rem; font-weight: 800; border-radius: 4px; display: inline-flex; align-items: center; gap: 0.25rem;">
+            <span class="badge" style="background: rgba(56, 189, 248, 0.14); color: var(--primary); font-size: 0.62rem; padding: 0.12rem 0.42rem; font-weight: 800; border-radius: 5px; display: inline-flex; align-items: center; gap: 0.25rem; border: 1px solid rgba(56, 189, 248, 0.28);">
               <Crown size={11} strokeWidth={2.4} /> OWNER
             </span>
           {:else if auth.isAdmin}
@@ -192,14 +192,14 @@
     width: 36px;
     height: 36px;
     border-radius: 10px;
-    background: linear-gradient(135deg, #a14646 0%, #da6556 50%, #eb895b 100%); box-shadow: 0 4px 12px rgba(218, 101, 86, 0.35);
+    background: var(--primary-gradient);
     display: flex;
     align-items: center;
     justify-content: center;
     font-weight: 800;
-    font-size: 1.2rem;
+    font-size: 1.15rem;
     color: #fff;
-    box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3);
+    box-shadow: 0 4px 12px rgba(14, 165, 233, 0.28);
   }
 
   .sidebar-nav {
@@ -257,11 +257,9 @@
   }
 
   .nav-active {
-    background: linear-gradient(90deg, rgba(218, 101, 86, 0.2), rgba(235, 137, 91, 0.08));
+    background: rgba(56, 189, 248, 0.13);
     color: var(--primary);
-    border: 1px solid rgba(218, 101, 86, 0.35);
-    box-shadow: var(--shadow-raised);
-    transform: translateX(3px);
+    border: 1px solid rgba(56, 189, 248, 0.28);
   }
 
   .sidebar-footer {
@@ -290,15 +288,14 @@
 
   .settings-link:hover {
     background: var(--bg-card-hover);
-    border-color: var(--palette-coral);
-    color: var(--palette-coral);
+    border-color: var(--primary);
+    color: var(--primary);
   }
 
   .settings-link.settings-active {
-    background: linear-gradient(90deg, rgba(218, 101, 86, 0.15), rgba(235, 137, 91, 0.08));
-    color: var(--palette-coral);
-    border-color: var(--palette-coral);
-    box-shadow: var(--shadow-sm);
+    background: rgba(56, 189, 248, 0.13);
+    color: var(--primary);
+    border-color: rgba(56, 189, 248, 0.3);
   }
 
   .user-info {

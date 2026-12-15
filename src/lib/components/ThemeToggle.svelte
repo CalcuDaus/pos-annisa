@@ -87,36 +87,32 @@
     box-shadow: 0 0 0 3px var(--primary-glow);
   }
 
-  /* --- LIGHT MODE TRACK (Warm Ceramic & Terracotta Inset) --- */
+  /* --- LIGHT MODE TRACK (Glacier Frosted Slate) --- */
   .neumorphic-toggle.is-light {
-    background: #eae2d9;
-    box-shadow: 
-      inset 3px 3px 6px rgba(161, 70, 70, 0.16),
-      inset -3px -3px 6px rgba(255, 255, 255, 0.95),
-      0 1px 2px rgba(0, 0, 0, 0.04);
+    background: rgba(226, 232, 240, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.08);
   }
 
-  /* --- DARK MODE TRACK (Warm Obsidian & Amber Inset) --- */
+  /* --- DARK MODE TRACK (Arctic Glass Slate) --- */
   .neumorphic-toggle.is-dark {
-    background: #191313;
-    box-shadow: 
-      inset 4px 4px 8px rgba(0, 0, 0, 0.85),
-      inset -2px -2px 5px rgba(255, 255, 255, 0.04),
-      0 1px 2px rgba(0, 0, 0, 0.25);
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    box-shadow: inset 0 1px 3px rgba(2, 6, 23, 0.45);
   }
 
-  /* --- NEUMORPHIC THUMB --- */
+  /* --- GLACIER THUMB --- */
   .toggle-thumb {
     position: absolute;
-    top: 5px;
-    left: 5px;
+    top: 4px;
+    left: 4px;
     width: 38px;
     height: 38px;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: transform 0.35s cubic-bezier(0.34, 1.25, 0.64, 1), background-color 0.3s ease, box-shadow 0.35s ease, color 0.3s ease;
+    transition: transform 0.3s cubic-bezier(0.34, 1.25, 0.64, 1), background-color 0.25s ease, box-shadow 0.25s ease, color 0.25s ease;
     z-index: 2;
   }
 
@@ -124,22 +120,16 @@
   .neumorphic-toggle.is-light .toggle-thumb {
     transform: translateX(0);
     background: #ffffff;
-    color: #da6556;
-    box-shadow: 
-      2px 4px 8px rgba(161, 70, 70, 0.18),
-      -2px -2px 6px rgba(255, 255, 255, 0.95),
-      inset 1px 1px 2px rgba(255, 255, 255, 0.8);
+    color: #0284c7;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
   }
 
   /* Dark Mode Thumb styling */
   .neumorphic-toggle.is-dark .toggle-thumb {
     transform: translateX(76px);
-    background: #2a2020;
-    color: #fdb773;
-    box-shadow: 
-      3px 4px 9px rgba(0, 0, 0, 0.65),
-      -2px -2px 5px rgba(255, 255, 255, 0.06),
-      inset 1px 1px 2px rgba(255, 255, 255, 0.08);
+    background: #1e293b;
+    color: #38bdf8;
+    box-shadow: 0 2px 10px rgba(2, 6, 23, 0.5);
   }
 
   /* Active Press Feel */
@@ -180,7 +170,7 @@
   /* Dark text on the left */
   .text-dark {
     left: 17px;
-    color: #7a635f;
+    color: #94a3b8;
     transform: scale(0.9);
   }
 
@@ -192,7 +182,7 @@
   /* Light text on the right */
   .text-light {
     right: 17px;
-    color: #8c736e;
+    color: #64748b;
     transform: scale(0.9);
   }
 

@@ -579,7 +579,7 @@
       text: "Data transaksi di database TIDAK terhapus, hanya tampilan percakapan chat ini yang dibersihkan.",
       icon: "question",
       showCancelButton: true,
-      confirmButtonColor: "#da6556",
+      confirmButtonColor: "#0ea5e9",
       confirmButtonText: "Ya, Bersihkan",
       cancelButtonText: "Batal",
       background: "var(--modal-bg, #221a1a)",
@@ -1730,7 +1730,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 14px rgba(218, 101, 86, 0.35);
+    box-shadow: 0 4px 14px rgba(14, 165, 233, 0.28);
     flex-shrink: 0;
   }
 
@@ -1758,9 +1758,9 @@
     font-weight: 800;
     padding: 0.12rem 0.48rem;
     border-radius: 999px;
-    background: rgba(218, 101, 86, 0.14);
+    background: rgba(56, 189, 248, 0.12);
     color: var(--palette-coral);
-    border: 1px solid rgba(218, 101, 86, 0.3);
+    border: 1px solid rgba(56, 189, 248, 0.26);
     white-space: nowrap;
   }
 
@@ -1986,8 +1986,8 @@
     border-radius: 5px;
   }
 
-  .ex-tag-coral { background: rgba(218, 101, 86, 0.16); color: var(--palette-coral); }
-  .ex-tag-peach { background: rgba(235, 137, 91, 0.18); color: var(--palette-peach); }
+  .ex-tag-coral { background: rgba(56, 189, 248, 0.14); color: var(--primary); }
+  .ex-tag-peach { background: rgba(45, 212, 191, 0.14); color: var(--secondary); }
   .ex-tag-green { background: rgba(16, 185, 129, 0.16); color: var(--success); }
   .ex-tag-amber { background: rgba(253, 183, 115, 0.2); color: #d97706; }
 
@@ -2047,7 +2047,7 @@
     background: linear-gradient(135deg, var(--palette-coral), var(--palette-peach));
     color: #fff;
     border-bottom-right-radius: 4px;
-    box-shadow: 0 4px 12px rgba(218, 101, 86, 0.28);
+    box-shadow: 0 4px 12px rgba(14, 165, 233, 0.24);
   }
 
   .bubble-assistant {
@@ -2058,7 +2058,7 @@
   }
 
   .msg-text :global(code) {
-    background: rgba(218, 101, 86, 0.14);
+    background: rgba(56, 189, 248, 0.12);
     color: var(--palette-coral);
     padding: 0.08rem 0.35rem;
     border-radius: 5px;
@@ -2255,8 +2255,8 @@
   }
 
   .draft-alert-warn {
-    background: rgba(235, 137, 91, 0.13);
-    border: 1px solid rgba(235, 137, 91, 0.35);
+    background: rgba(45, 212, 191, 0.12);
+    border: 1px solid rgba(45, 212, 191, 0.28);
     color: var(--text-main);
   }
 
@@ -2363,8 +2363,8 @@
   .quick-reply-btn {
     padding: 0.35rem 0.7rem;
     border-radius: 999px;
-    border: 1px solid rgba(218, 101, 86, 0.35);
-    background: rgba(218, 101, 86, 0.1);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    background: rgba(56, 189, 248, 0.08);
     color: var(--text-main);
     font-size: 0.75rem;
     font-weight: 700;
@@ -2466,7 +2466,7 @@
   }
 
   .badge-primary {
-    background: rgba(218, 101, 86, 0.16);
+    background: rgba(56, 189, 248, 0.14);
     color: var(--palette-coral);
   }
 
@@ -2957,7 +2957,7 @@
       align-items: flex-start;
       gap: 0.18rem;
       padding-bottom: 0.35rem;
-      border-bottom: 1px solid rgba(218, 101, 86, 0.08);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
     }
 
     .impact-row:last-of-type {

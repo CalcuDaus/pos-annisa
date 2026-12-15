@@ -293,10 +293,10 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const todayExpense = validExpenses.filter((e) => isToday(e.created_at)).reduce((s, x) => s + x.amount, 0);
 
       const incomeItems = [
-        { id: "inc-1", name: "Penjualan Toko (Ritel)", amount: retailSalesAmount, iconName: "ShoppingBag", color: "#da6556" },
-        { id: "inc-2", name: "Volume Tukar Saldo", amount: exchangePrincipalAmount, iconName: "Coins", color: "#eb895b" },
-        { id: "inc-3", name: "Laba Fee Jasa Agen", amount: exchangeFeeAmount, iconName: "ArrowLeftRight", color: "#fdb773" },
-        { id: "inc-4", name: "Pemasukan Lainnya", amount: otherIncomeAmount, iconName: "Coffee", color: "#a14646" },
+        { id: "inc-1", name: "Penjualan Toko (Ritel)", amount: retailSalesAmount, iconName: "ShoppingBag", color: "#38bdf8" },
+        { id: "inc-2", name: "Volume Tukar Saldo", amount: exchangePrincipalAmount, iconName: "Coins", color: "#2dd4bf" },
+        { id: "inc-3", name: "Laba Fee Jasa & PPOB", amount: exchangeFeeAmount + ppobProfitAmount, iconName: "ArrowLeftRight", color: "#818cf8" },
+        { id: "inc-4", name: "Pemasukan Lainnya", amount: otherIncomeAmount, iconName: "Coffee", color: "#64748b" },
       ];
       const totalIncomeVolume = incomeItems.reduce((s, i) => s + i.amount, 0);
       const breakdownIncome = incomeItems.map((item) => ({
@@ -305,10 +305,10 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       }));
 
       const outcomeItems = [
-        { id: "out-1", name: "Belanja Stok Produk", amount: stockExpense, iconName: "ShoppingBag", color: "#a14646" },
-        { id: "out-2", name: "Operasional & Utilitas", amount: operationalExpense, iconName: "Receipt", color: "#eb895b" },
-        { id: "out-3", name: "Biaya Transfer & Admin", amount: transferExpense, iconName: "ArrowLeftRight", color: "#da6556" },
-        { id: "out-4", name: "Pengeluaran Kasir Lainnya", amount: otherExpense, iconName: "PiggyBank", color: "#fdb773" },
+        { id: "out-1", name: "Belanja Stok Produk", amount: stockExpense, iconName: "ShoppingBag", color: "#fb7185" },
+        { id: "out-2", name: "Operasional & Utilitas", amount: operationalExpense, iconName: "Receipt", color: "#38bdf8" },
+        { id: "out-3", name: "Biaya Transfer & Admin", amount: transferExpense, iconName: "ArrowLeftRight", color: "#818cf8" },
+        { id: "out-4", name: "Pengeluaran Kasir Lainnya", amount: otherExpense, iconName: "PiggyBank", color: "#64748b" },
       ];
       const totalOutcomeVolume = outcomeItems.reduce((s, i) => s + i.amount, 0);
       const breakdownOutcome = outcomeItems.map((item) => ({

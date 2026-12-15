@@ -307,17 +307,13 @@
     width: 54px;
     height: 54px;
     border-radius: 16px;
-    background: linear-gradient(
-      135deg,
-      rgba(218, 101, 86, 0.15),
-      rgba(235, 137, 91, 0.1)
-    );
-    color: var(--palette-coral);
+    background: rgba(56, 189, 248, 0.13);
+    color: var(--primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     margin-bottom: 1rem;
-    border: 1px solid rgba(218, 101, 86, 0.2);
+    border: 1px solid rgba(56, 189, 248, 0.26);
   }
 
   .card-title {
@@ -410,7 +406,7 @@
   .clear-remembered-btn:hover {
     color: var(--palette-coral);
     border-color: var(--palette-coral);
-    background: rgba(218, 101, 86, 0.05);
+    background: rgba(56, 189, 248, 0.08);
   }
 
   /* Form */
@@ -466,7 +462,7 @@
   .input-with-icon:focus {
     outline: none;
     border-color: var(--palette-coral);
-    box-shadow: 0 0 0 3px rgba(218, 101, 86, 0.15);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
   }
 
   .password-toggle-btn {
