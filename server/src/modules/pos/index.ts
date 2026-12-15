@@ -10,6 +10,7 @@ interface ProductRow {
   price: number;
   cost_price: number;
   stock: number;
+  stock_mode: "tracked" | "unlimited";
 }
 
 export interface TransactionLogItem {
@@ -627,7 +628,7 @@ export const posModule = new Elysia({ prefix: "/pos" })
 
         const [productsRes, branchStocksRes] = await Promise.all([
           tx.execute({
-            sql: `SELECT id, name, price, cost_price, stock FROM products WHERE id IN (${placeholders})`,
+            sql: `SELECT id, name, price, cost_price, stock, stock_mode FROM products WHERE id IN (${placeholders})`,
             args: productIds,
           }),
           tx.execute({
@@ -644,6 +645,7 @@ export const posModule = new Elysia({ prefix: "/pos" })
             price: toNum(row.price),
             cost_price: toNum(row.cost_price),
             stock: toNum(row.stock),
+            stock_mode: toStr(row.stock_mode).toLowerCase() === "unlimited" ? "unlimited" : "tracked",
           };
           productMap.set(p.id, p);
         }
@@ -685,11 +687,12 @@ export const posModule = new Elysia({ prefix: "/pos" })
             };
           }
 
+          const isUnlimited = prod.stock_mode === "unlimited";
           const curBranchStock = hasBranchStockRow.has(pid)
             ? (branchStockMap.get(`${pid}:${branchId}`) ?? 0)
             : prod.stock;
 
-          if (curBranchStock < qty) {
+          if (!isUnlimited && curBranchStock < qty) {
             await tx.rollback();
             return {
               success: false,
@@ -714,16 +717,18 @@ export const posModule = new Elysia({ prefix: "/pos" })
             subtotal,
           });
 
-          const nextBranchStock = Math.max(0, curBranchStock - qty);
-          const nextProductStock = Math.max(0, prod.stock - qty);
-          branchStockMap.set(`${pid}:${branchId}`, nextBranchStock);
-          prod.stock = nextProductStock;
+          if (!isUnlimited) {
+            const nextBranchStock = Math.max(0, curBranchStock - qty);
+            const nextProductStock = Math.max(0, prod.stock - qty);
+            branchStockMap.set(`${pid}:${branchId}`, nextBranchStock);
+            prod.stock = nextProductStock;
 
-          stockUpdates.push({
-            productId: prod.id,
-            newProductStock: nextProductStock,
-            newBranchStock: nextBranchStock,
-          });
+            stockUpdates.push({
+              productId: prod.id,
+              newProductStock: nextProductStock,
+              newBranchStock: nextBranchStock,
+            });
+          }
         }
 
         const numPayment = Number(payment);

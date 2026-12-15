@@ -211,6 +211,7 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
       cost_price: toNum(r.cost_price),
       price: toNum(r.price),
       stock: toNum(r.stock),
+      stock_mode: toStr(r.stock_mode).toLowerCase() === "unlimited" ? "unlimited" : "tracked",
       image_url: toNullableStr(r.image_url),
       description: toNullableStr(r.description),
       created_at: toStr(r.created_at),
@@ -1223,8 +1224,9 @@ export async function buildVerifiedActionPlan(
           errors.push(`Produk "${reqIt.productHint || reqIt.productId || "?"}" tidak ditemukan di katalog.`);
           continue;
         }
+        const isUnlimited = prod.stock_mode === "unlimited";
         const avail = prod.branch_stocks[targetBranch] ?? prod.stock;
-        if (avail < qty) {
+        if (!isUnlimited && avail < qty) {
           errors.push(`Stok ${prod.name} tidak cukup (tersedia ${avail}, diminta ${qty}).`);
           continue;
         }
@@ -1233,9 +1235,13 @@ export async function buildVerifiedActionPlan(
         totalAmount += subtotal;
         totalProfit += profit;
         resolvedItems.push({ productId: prod.id, productName: prod.name, qty, price: prod.price, subtotal, profit });
-        details.push({ label: `${prod.name} x${qty}`, value: fmtRp(subtotal), tone: "primary" });
+        details.push({
+          label: `${prod.name} x${qty}`,
+          value: isUnlimited ? `${fmtRp(subtotal)} (Non-Stok)` : fmtRp(subtotal),
+          tone: "primary",
+        });
 
-        if (errors.length === 0) {
+        if (errors.length === 0 && !isUnlimited) {
           prod.branch_stocks[targetBranch] = Math.max(0, avail - qty);
           prod.stock = Math.max(0, prod.stock - qty);
         }
@@ -1417,7 +1423,14 @@ export async function buildVerifiedActionPlan(
       const name = (raw.productName || raw.productHint || "").trim();
       const price = Math.max(0, Math.round(Number(raw.price ?? 0)));
       const costPrice = Math.max(0, Math.round(Number(raw.costPrice ?? Math.round(price * 0.8))));
-      const stock = Math.max(0, Math.floor(Number(raw.stock ?? 0)));
+      const looksDigital = /\b(?:diamond|free\s*fire|ff|mlbb|mobile\s*legend|token|pln|pulsa|top\s*up|topup|pubg|roblox|genshin|bpjs|pdam|jasa)\b/i.test(name);
+      const stockMode: "tracked" | "unlimited" =
+        raw.stockMode === "unlimited" || raw.stockMode === "tracked"
+          ? raw.stockMode
+          : (raw.stock === undefined || raw.stock === null || Number(raw.stock) === 0) && looksDigital
+            ? "unlimited"
+            : "tracked";
+      const stock = stockMode === "unlimited" ? 0 : Math.max(0, Math.floor(Number(raw.stock ?? 0)));
       const existingCat =
         findCategoryFlexible(vCategories, raw.categoryId, raw.categoryHint || raw.categoryName) ||
         vCategories[0] ||
@@ -1439,7 +1452,11 @@ export async function buildVerifiedActionPlan(
         { label: "Produk", value: name || "-", tone: "primary" },
         { label: "Harga Jual", value: fmtRp(price), tone: "success" },
         { label: "Harga Modal", value: fmtRp(costPrice) },
-        { label: "Stok Awal", value: `${stock} pcs` },
+        {
+          label: "Status Stok",
+          value: stockMode === "unlimited" ? "∞ Non-Stok (Digital / Unlimited)" : `Stok Fisik (${stock} pcs)`,
+          tone: stockMode === "unlimited" ? "primary" : undefined,
+        },
         { label: "Kategori", value: existingCat ? existingCat.name : `${newCatName} (baru)` }
       );
 
@@ -1461,11 +1478,12 @@ export async function buildVerifiedActionPlan(
           cost_price: costPrice,
           price,
           stock,
+          stock_mode: stockMode,
           image_url: null,
           description: raw.description || null,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
-          branch_stocks: { [scopedBranchId !== "all" ? scopedBranchId : vBranches[0]?.id || "cabang-1"]: stock },
+          branch_stocks: stockMode === "unlimited" ? {} : { [scopedBranchId !== "all" ? scopedBranchId : vBranches[0]?.id || "cabang-1"]: stock },
         });
       }
 
@@ -1476,7 +1494,7 @@ export async function buildVerifiedActionPlan(
         badge: "Tambah Produk",
         tone: "success",
         title: `Tambah Produk: ${name || "?"}`,
-        subtitle: `Jual ${fmtRp(price)} • Modal ${fmtRp(costPrice)} • Stok ${stock} pcs`,
+        subtitle: `Jual ${fmtRp(price)} • Modal ${fmtRp(costPrice)} • ${stockMode === "unlimited" ? "∞ Non-Stok (Digital)" : `Stok ${stock} pcs`}`,
         enabled: true,
         isDestructive: false,
         params: {
@@ -1488,6 +1506,7 @@ export async function buildVerifiedActionPlan(
           costPrice,
           price,
           stock,
+          stockMode,
           description: raw.description || null,
           branchId: scopedBranchId !== "all" ? scopedBranchId : vBranches[0]?.id || "cabang-1",
         },
@@ -1512,18 +1531,29 @@ export async function buildVerifiedActionPlan(
         const nextName = (raw.productName && raw.productName !== prod.name && raw.productHint ? raw.productName : undefined) || prod.name;
         const nextPrice = raw.price !== undefined && raw.price !== null ? Math.round(Number(raw.price)) : prod.price;
         const nextCost = raw.costPrice !== undefined && raw.costPrice !== null ? Math.round(Number(raw.costPrice)) : prod.cost_price;
+        const nextStockMode: "tracked" | "unlimited" =
+          raw.stockMode === "unlimited" || raw.stockMode === "tracked" ? raw.stockMode : prod.stock_mode;
         const nextStock =
-          raw.stock !== undefined && raw.stock !== null
-            ? Math.max(0, Math.floor(Number(raw.stock)))
-            : raw.stockDelta !== undefined && raw.stockDelta !== null
-              ? Math.max(0, prod.stock + Math.floor(Number(raw.stockDelta)))
-              : prod.stock;
+          nextStockMode === "unlimited"
+            ? 0
+            : raw.stock !== undefined && raw.stock !== null
+              ? Math.max(0, Math.floor(Number(raw.stock)))
+              : raw.stockDelta !== undefined && raw.stockDelta !== null
+                ? Math.max(0, prod.stock + Math.floor(Number(raw.stockDelta)))
+                : prod.stock;
         const cat = raw.categoryId || raw.categoryHint ? findCategoryFlexible(vCategories, raw.categoryId, raw.categoryHint) : null;
         const nextCatId = cat ? cat.id : prod.category_id;
 
         if (nextPrice !== prod.price) details.push({ label: "Harga Jual", value: `${fmtRp(prod.price)} → ${fmtRp(nextPrice)}`, tone: "primary" });
         if (nextCost !== prod.cost_price) details.push({ label: "Harga Modal", value: `${fmtRp(prod.cost_price)} → ${fmtRp(nextCost)}` });
-        if (nextStock !== prod.stock) details.push({ label: "Stok Total", value: `${prod.stock} → ${nextStock} pcs`, tone: "success" });
+        if (nextStockMode !== prod.stock_mode) {
+          details.push({
+            label: "Status Stok",
+            value: `${prod.stock_mode === "unlimited" ? "∞ Non-Stok" : "Stok Fisik"} → ${nextStockMode === "unlimited" ? "∞ Non-Stok (Digital)" : "Stok Fisik"}`,
+            tone: "success",
+          });
+        }
+        if (nextStockMode === "tracked" && nextStock !== prod.stock) details.push({ label: "Stok Total", value: `${prod.stock} → ${nextStock} pcs`, tone: "success" });
         if (cat && cat.id !== prod.category_id) details.push({ label: "Kategori", value: cat.name });
         if (details.length === 0) warnings.push("Tidak ada perubahan atribut produk yang berbeda dari nilai saat ini.");
 
@@ -1532,6 +1562,7 @@ export async function buildVerifiedActionPlan(
           prod.price = nextPrice;
           prod.cost_price = nextCost;
           prod.stock = nextStock;
+          prod.stock_mode = nextStockMode;
           prod.category_id = nextCatId;
         }
 
@@ -1552,6 +1583,7 @@ export async function buildVerifiedActionPlan(
             price: nextPrice,
             costPrice: nextCost,
             stock: nextStock,
+            stockMode: nextStockMode,
             categoryId: nextCatId,
             description: raw.description !== undefined ? raw.description : prod.description,
           },
@@ -2694,20 +2726,21 @@ export async function executeActionPlan(
         try {
           let totalAmount = 0;
           let totalProfit = 0;
-          const prepared: Array<{ productId: number; qty: number; cost: number; price: number; profit: number; subtotal: number; nextProdStock: number; nextBranchStock: number }> = [];
+          const prepared: Array<{ productId: number; qty: number; cost: number; price: number; profit: number; subtotal: number; isUnlimited: boolean; nextProdStock: number; nextBranchStock: number }> = [];
 
           for (const it of saleItemsInput) {
             let pid = Number(it.productId);
             if ((!pid || pid <= 0) && it.productName) {
               pid = createdProductsByLower.get(it.productName.toLowerCase()) || 0;
             }
-            const prodRes = await tx.execute({ sql: "SELECT id, name, price, cost_price, stock FROM products WHERE id = ? LIMIT 1", args: [pid] });
+            const prodRes = await tx.execute({ sql: "SELECT id, name, price, cost_price, stock, stock_mode FROM products WHERE id = ? LIMIT 1", args: [pid] });
             const prodRow = prodRes.rows[0];
             if (!prodRow) throw new Error(`Produk #${pid} tidak ditemukan`);
+            const isUnlimited = toStr(prodRow.stock_mode).toLowerCase() === "unlimited";
             const bsRes = await tx.execute({ sql: "SELECT stock FROM branch_stocks WHERE product_id = ? AND branch_id = ? LIMIT 1", args: [pid, targetBranch] });
             const prodStock = toNum(prodRow.stock);
             const curBranchStock = bsRes.rows[0] ? toNum(bsRes.rows[0].stock) : prodStock;
-            if (curBranchStock < it.quantity) throw new Error(`Stok ${toStr(prodRow.name)} tidak mencukupi (sisa ${curBranchStock})`);
+            if (!isUnlimited && curBranchStock < it.quantity) throw new Error(`Stok ${toStr(prodRow.name)} tidak mencukupi (sisa ${curBranchStock})`);
             const price = toNum(prodRow.price);
             const cost = toNum(prodRow.cost_price);
             const subtotal = price * it.quantity;
@@ -2721,8 +2754,9 @@ export async function executeActionPlan(
               price,
               profit,
               subtotal,
-              nextProdStock: Math.max(0, prodStock - it.quantity),
-              nextBranchStock: Math.max(0, curBranchStock - it.quantity),
+              isUnlimited,
+              nextProdStock: isUnlimited ? prodStock : Math.max(0, prodStock - it.quantity),
+              nextBranchStock: isUnlimited ? curBranchStock : Math.max(0, curBranchStock - it.quantity),
             });
           }
 
@@ -2749,16 +2783,18 @@ export async function executeActionPlan(
               sql: "INSERT INTO sale_items (sale_id, product_id, quantity, cost_price, price, profit, subtotal) VALUES (?, ?, ?, ?, ?, ?, ?)",
               args: [saleId, row.productId, row.qty, row.cost, row.price, row.profit, row.subtotal],
             });
-            await tx.execute({ sql: "UPDATE products SET stock = ?, updated_at = ? WHERE id = ?", args: [row.nextProdStock, now, row.productId] });
-            await tx.execute({
-              sql: `INSERT INTO branch_stocks (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?)
-                    ON CONFLICT (product_id, branch_id) DO UPDATE SET stock = excluded.stock, updated_at = excluded.updated_at`,
-              args: [row.productId, targetBranch, row.nextBranchStock, now],
-            });
-            await tx.execute({
-              sql: "INSERT INTO inventory_logs (product_id, change_type, quantity, note) VALUES (?, 'sale', ?, ?)",
-              args: [row.productId, row.nextProdStock, `Penjualan AI POS ${invoice}`],
-            });
+            if (!row.isUnlimited) {
+              await tx.execute({ sql: "UPDATE products SET stock = ?, updated_at = ? WHERE id = ?", args: [row.nextProdStock, now, row.productId] });
+              await tx.execute({
+                sql: `INSERT INTO branch_stocks (product_id, branch_id, stock, updated_at) VALUES (?, ?, ?, ?)
+                      ON CONFLICT (product_id, branch_id) DO UPDATE SET stock = excluded.stock, updated_at = excluded.updated_at`,
+                args: [row.productId, targetBranch, row.nextBranchStock, now],
+              });
+              await tx.execute({
+                sql: "INSERT INTO inventory_logs (product_id, change_type, quantity, note) VALUES (?, 'sale', ?, ?)",
+                args: [row.productId, row.nextProdStock, `Penjualan AI POS ${invoice}`],
+              });
+            }
           }
 
           const accRes = await tx.execute({ sql: "SELECT id, account_name, balance FROM accounts WHERE id = ? LIMIT 1", args: [accId] });
@@ -2864,16 +2900,17 @@ export async function executeActionPlan(
             createdCategoriesByLower.set(catName.toLowerCase(), catId);
           }
         }
-        const stock = Math.max(0, Math.floor(Number(p.stock || 0)));
+        const stockMode = String(p.stockMode || "").toLowerCase() === "unlimited" ? "unlimited" : "tracked";
+        const stock = stockMode === "unlimited" ? 0 : Math.max(0, Math.floor(Number(p.stock || 0)));
         const ins = await db.execute({
-          sql: `INSERT INTO products (name, product_code, barcode, category_id, cost_price, price, stock, description, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          args: [String(p.name), String(p.productCode), String(p.barcode), catId, Number(p.costPrice), Number(p.price), stock, p.description ? String(p.description) : null, now, now],
+          sql: `INSERT INTO products (name, product_code, barcode, category_id, cost_price, price, stock, stock_mode, description, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          args: [String(p.name), String(p.productCode), String(p.barcode), catId, Number(p.costPrice), Number(p.price), stock, stockMode, p.description ? String(p.description) : null, now, now],
         });
         const newProdId = Number(ins.lastInsertRowid);
         createdProductsByLower.set(String(p.name).toLowerCase(), newProdId);
         const brId = String(p.branchId || "cabang-1");
-        if (stock > 0) {
+        if (stockMode === "tracked" && stock > 0) {
           await upsertBranchStock(newProdId, brId, stock);
           await db.execute({
             sql: "INSERT INTO inventory_logs (product_id, change_type, quantity, note) VALUES (?, 'add', ?, ?)",
@@ -2893,9 +2930,11 @@ export async function executeActionPlan(
         let pid = Number(p.productId);
         if ((!pid || pid <= 0) && p.productName) pid = createdProductsByLower.get(String(p.productName).toLowerCase()) || 0;
         if (!pid) throw new Error("Produk tidak ditemukan.");
+        const nextMode = String(p.stockMode || "").toLowerCase() === "unlimited" ? "unlimited" : "tracked";
+        const nextStockVal = nextMode === "unlimited" ? 0 : Math.max(0, Math.floor(Number(p.stock || 0)));
         await db.execute({
-          sql: "UPDATE products SET name = ?, price = ?, cost_price = ?, stock = ?, category_id = ?, description = ?, updated_at = ? WHERE id = ?",
-          args: [String(p.nextName), Number(p.price), Number(p.costPrice), Number(p.stock), p.categoryId ? Number(p.categoryId) : null, p.description ? String(p.description) : null, now, pid],
+          sql: "UPDATE products SET name = ?, price = ?, cost_price = ?, stock = ?, stock_mode = ?, category_id = ?, description = ?, updated_at = ? WHERE id = ?",
+          args: [String(p.nextName), Number(p.price), Number(p.costPrice), nextStockVal, nextMode, p.categoryId ? Number(p.categoryId) : null, p.description ? String(p.description) : null, now, pid],
         });
         committedCount++;
         updatedItems.push({

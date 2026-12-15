@@ -121,6 +121,7 @@ export interface RawAiAction {
   price?: number | null;
   stock?: number | null;
   stockDelta?: number | null;
+  stockMode?: "tracked" | "unlimited" | null;
   // POS retail checkout items
   items?: Array<{
     productId?: number | null;

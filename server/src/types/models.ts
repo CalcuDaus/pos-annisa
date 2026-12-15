@@ -3,6 +3,7 @@ export type MutationType = "in" | "out";
 export type ExchangeType = "cash_to_digital" | "digital_to_cash";
 export type InventoryChangeType = "add" | "remove" | "sale" | "adjustment";
 export type PaymentMode = "Tunai" | "QRIS" | "Transfer";
+export type ProductStockMode = "tracked" | "unlimited";
 
 export interface BranchRecord {
   id: string;
@@ -78,6 +79,7 @@ export interface ProductRecord {
   cost_price: number;
   price: number;
   stock: number;
+  stock_mode: ProductStockMode;
   image_url: string | null;
   description: string | null;
   created_at: string;

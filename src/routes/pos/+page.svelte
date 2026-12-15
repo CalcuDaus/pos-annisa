@@ -14,7 +14,8 @@
     Store,
     X,
     Package,
-    ShoppingCart
+    ShoppingCart,
+    Zap
   } from "lucide-svelte";
   import { api } from "$lib/api";
   import { cart } from "$lib/stores/cart.svelte";
@@ -137,6 +138,7 @@
         showPayModal = false;
         showReceiptModal = true;
         ui.notifyDataChanged();
+        loadInitialData();
       } else {
         alertError("Gagal Checkout", res.data?.error?.message || "Kesalahan server");
       }
@@ -262,7 +264,15 @@
             </div>
             <div style="display: flex; justify-content: space-between; align-items: flex-end; border-top: 1px solid var(--border-subtle); padding-top: 0.4rem;">
               <span class="font-mono font-bold text-success" style="font-size: 1rem;">{formatRp(p.price)}</span>
-              <span class="badge {p.stock <= 5 ? 'badge-danger' : 'badge-primary'}">Stok: {p.stock}</span>
+              {#if p.stock_mode === "unlimited" || p.is_unlimited}
+                <span class="badge" style="background: rgba(14, 165, 233, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); display: inline-flex; align-items: center; gap: 0.2rem; font-weight: 800;">
+                  <Zap size={10} /> Non-Stok
+                </span>
+              {:else if p.stock <= 0}
+                <span class="badge badge-danger">Stok Habis</span>
+              {:else}
+                <span class="badge {p.stock <= 5 ? 'badge-danger' : 'badge-primary'}">Stok: {p.stock}</span>
+              {/if}
             </div>
           </button>
         {/each}

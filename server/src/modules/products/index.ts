@@ -12,6 +12,10 @@ import {
 import type { ProductRecord } from "../../types/models";
 import { getBranchStocks } from "../branches";
 
+function normalizeStockMode(val: unknown): "tracked" | "unlimited" {
+  return String(val || "").toLowerCase() === "unlimited" ? "unlimited" : "tracked";
+}
+
 function mapProductRow(row: Record<string, unknown>): ProductRecord {
   return {
     id: toNum(row.id),
@@ -22,6 +26,7 @@ function mapProductRow(row: Record<string, unknown>): ProductRecord {
     cost_price: toNum(row.cost_price),
     price: toNum(row.price),
     stock: toNum(row.stock),
+    stock_mode: normalizeStockMode(row.stock_mode),
     image_url: toNullableStr(row.image_url),
     description: toNullableStr(row.description),
     created_at: toStr(row.created_at),
@@ -63,8 +68,9 @@ export const productsModule = new Elysia({ prefix: "/products" })
 
       const enriched = prodRes.rows.map((raw) => {
         const p = mapProductRow(raw as Record<string, unknown>);
+        const isUnlimited = p.stock_mode === "unlimited";
         let bStocks = branchStocks[String(p.id)];
-        if (!bStocks || Object.keys(bStocks).length === 0) {
+        if (!isUnlimited && (!bStocks || Object.keys(bStocks).length === 0)) {
           const s1 = Math.ceil(p.stock * 0.6);
           const s2 = Math.max(0, p.stock - s1);
           bStocks = { "cabang-1": s1, "cabang-2": s2 };
@@ -83,22 +89,24 @@ export const productsModule = new Elysia({ prefix: "/products" })
           );
         }
 
-        const stockBranch1 = bStocks["cabang-1"] ?? 0;
-        const stockBranch2 = bStocks["cabang-2"] ?? 0;
-        const totalBranchStock = Object.values(bStocks).reduce((acc, v) => acc + v, 0);
+        const safeStocks = bStocks || {};
+        const stockBranch1 = safeStocks["cabang-1"] ?? 0;
+        const stockBranch2 = safeStocks["cabang-2"] ?? 0;
+        const totalBranchStock = Object.values(safeStocks).reduce((acc, v) => acc + v, 0);
 
         let displayStock = totalBranchStock;
         if (requestedBranchId && requestedBranchId !== "all") {
-          displayStock = bStocks[requestedBranchId] ?? 0;
+          displayStock = safeStocks[requestedBranchId] ?? 0;
         }
 
         return {
           ...p,
-          stock: displayStock,
-          total_stock: totalBranchStock,
-          stock_branch_1: stockBranch1,
-          stock_branch_2: stockBranch2,
-          branch_stocks: bStocks,
+          is_unlimited: isUnlimited,
+          stock: isUnlimited ? 0 : displayStock,
+          total_stock: isUnlimited ? 0 : totalBranchStock,
+          stock_branch_1: isUnlimited ? 0 : stockBranch1,
+          stock_branch_2: isUnlimited ? 0 : stockBranch2,
+          branch_stocks: safeStocks,
         };
       });
 
@@ -175,12 +183,13 @@ export const productsModule = new Elysia({ prefix: "/products" })
         }
         const db = await getDb();
         const now = new Date().toISOString();
-        const stock = Number(body.stock);
+        const stockMode = normalizeStockMode(body.stock_mode);
+        const stock = stockMode === "unlimited" ? 0 : Math.max(0, Math.floor(Number(body.stock ?? 0)));
 
         const insertRes = await db.execute({
           sql: `INSERT INTO products
-                (name, product_code, barcode, category_id, cost_price, price, stock, description, image_url, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                (name, product_code, barcode, category_id, cost_price, price, stock, stock_mode, description, image_url, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             body.name.trim(),
             body.product_code.trim(),
@@ -189,6 +198,7 @@ export const productsModule = new Elysia({ prefix: "/products" })
             Number(body.cost_price),
             Number(body.price),
             stock,
+            stockMode,
             body.description ?? null,
             body.image_url ?? null,
             now,
@@ -198,7 +208,7 @@ export const productsModule = new Elysia({ prefix: "/products" })
 
         const newId = Number(insertRes.lastInsertRowid);
 
-        if (stock > 0) {
+        if (stockMode === "tracked" && stock > 0) {
           await db.execute({
             sql: "INSERT INTO inventory_logs (product_id, change_type, quantity, note) VALUES (?, 'add', ?, ?)",
             args: [newId, stock, "Stok awal produk baru"],
@@ -225,7 +235,8 @@ export const productsModule = new Elysia({ prefix: "/products" })
         category_id: t.Numeric(),
         cost_price: t.Numeric(),
         price: t.Numeric(),
-        stock: t.Numeric(),
+        stock: t.Optional(t.Numeric()),
+        stock_mode: t.Optional(t.Union([t.Literal("tracked"), t.Literal("unlimited")])),
         description: t.Optional(t.String()),
         image_url: t.Optional(t.String()),
       }),
@@ -250,11 +261,19 @@ export const productsModule = new Elysia({ prefix: "/products" })
 
         const current = mapProductRow(existingRes.rows[0] as Record<string, unknown>);
         const now = new Date().toISOString();
+        const nextStockMode =
+          body.stock_mode !== undefined ? normalizeStockMode(body.stock_mode) : current.stock_mode;
+        const nextStock =
+          nextStockMode === "unlimited"
+            ? 0
+            : body.stock !== undefined
+              ? Math.max(0, Math.floor(Number(body.stock)))
+              : current.stock;
 
         await db.execute({
           sql: `UPDATE products
                 SET name = ?, product_code = ?, barcode = ?, category_id = ?,
-                    cost_price = ?, price = ?, stock = ?, description = ?, image_url = ?, updated_at = ?
+                    cost_price = ?, price = ?, stock = ?, stock_mode = ?, description = ?, image_url = ?, updated_at = ?
                 WHERE id = ?`,
           args: [
             body.name !== undefined ? body.name.trim() : current.name,
@@ -263,7 +282,8 @@ export const productsModule = new Elysia({ prefix: "/products" })
             body.category_id !== undefined ? Number(body.category_id) : current.category_id,
             body.cost_price !== undefined ? Number(body.cost_price) : current.cost_price,
             body.price !== undefined ? Number(body.price) : current.price,
-            body.stock !== undefined ? Number(body.stock) : current.stock,
+            nextStock,
+            nextStockMode,
             body.description !== undefined ? body.description : current.description,
             body.image_url !== undefined ? body.image_url : current.image_url,
             now,
@@ -292,8 +312,49 @@ export const productsModule = new Elysia({ prefix: "/products" })
         cost_price: t.Optional(t.Numeric()),
         price: t.Optional(t.Numeric()),
         stock: t.Optional(t.Numeric()),
+        stock_mode: t.Optional(t.Union([t.Literal("tracked"), t.Literal("unlimited")])),
         description: t.Optional(t.String()),
         image_url: t.Optional(t.String()),
+      }),
+    }
+  )
+  .patch(
+    "/:id/stock-mode",
+    async ({ params, body }) => {
+      try {
+        if (!isDbConfigured()) {
+          return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+        }
+        const db = await getDb();
+        const id = Number(params.id);
+        const existingRes = await db.execute({
+          sql: "SELECT * FROM products WHERE id = ? LIMIT 1",
+          args: [id],
+        });
+        if (!existingRes.rows[0]) {
+          return { success: false, error: { code: "NOT_FOUND", message: "Produk tidak ditemukan" } };
+        }
+        const nextMode = normalizeStockMode(body.stock_mode);
+        const now = new Date().toISOString();
+        await db.execute({
+          sql: "UPDATE products SET stock_mode = ?, updated_at = ? WHERE id = ?",
+          args: [nextMode, now, id],
+        });
+        const updated = await db.execute({
+          sql: "SELECT * FROM products WHERE id = ? LIMIT 1",
+          args: [id],
+        });
+        return {
+          success: true,
+          data: updated.rows[0] ? mapProductRow(updated.rows[0] as Record<string, unknown>) : null,
+        };
+      } catch (err) {
+        return { success: false, error: formatDbError(err) };
+      }
+    },
+    {
+      body: t.Object({
+        stock_mode: t.Union([t.Literal("tracked"), t.Literal("unlimited")]),
       }),
     }
   )

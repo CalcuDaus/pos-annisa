@@ -5,6 +5,7 @@ export interface CartItem {
   price: number;
   cost_price: number;
   stock: number;
+  stock_mode: "tracked" | "unlimited";
   quantity: number;
   subtotal: number;
   profit: number;
@@ -20,19 +21,23 @@ class CartStore {
     const existingIndex = this.items.findIndex((i) => i.id === product.id);
     const cost = Number(product.cost_price) || 0;
     const price = Number(product.price) || 0;
+    const stockMode: "tracked" | "unlimited" =
+      product.stock_mode === "unlimited" || product.is_unlimited ? "unlimited" : "tracked";
+    const isUnlimited = stockMode === "unlimited";
 
     if (existingIndex > -1) {
       const item = this.items[existingIndex];
       const newQty = item.quantity + quantity;
-      if (newQty > product.stock) {
+      if (!isUnlimited && newQty > product.stock) {
         alertWarning("Stok Tidak Cukup", "Stok " + product.name + " tersisa " + product.stock);
         return;
       }
       item.quantity = newQty;
+      item.stock_mode = stockMode;
       item.subtotal = item.quantity * price;
       item.profit = (price - cost) * item.quantity;
     } else {
-      if (quantity > product.stock) {
+      if (!isUnlimited && quantity > product.stock) {
         alertWarning("Stok Tidak Cukup", "Stok " + product.name + " tersisa " + product.stock);
         return;
       }
@@ -41,7 +46,8 @@ class CartStore {
         name: product.name,
         price,
         cost_price: cost,
-        stock: product.stock,
+        stock: Number(product.stock) || 0,
+        stock_mode: stockMode,
         quantity,
         subtotal: quantity * price,
         profit: (price - cost) * quantity,
@@ -58,7 +64,7 @@ class CartStore {
       return;
     }
 
-    if (quantity > item.stock) {
+    if (item.stock_mode !== "unlimited" && quantity > item.stock) {
       alertWarning("Batas Stok Tercapai", "Maksimal stok tersisa " + item.stock);
       return;
     }

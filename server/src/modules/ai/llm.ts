@@ -254,6 +254,9 @@ function buildCompactContextBlock(
 
   const prodLines = snap?.products?.length
     ? snap.products.slice(0, 60).map((p) => {
+        if (p.stock_mode === "unlimited") {
+          return `- id:${p.id} "${p.name}" [${p.product_code}] modal:${p.cost_price} jual:${p.price} stok:NON-STOK/UNLIMITED`;
+        }
         const bs = Object.entries(p.branch_stocks || {})
           .map(([k, v]) => `${k}:${v}`)
           .join(",");
@@ -373,8 +376,8 @@ Setiap elemen di \`actions\` adalah objek dengan \`type\` dan parameter relevan:
 - \`create_account\`: { type, accountName, initialBalance?, branchId?, branchHint?, isActive? }
 - \`update_account\`: { type, accountId?, accountHint, newAccountName?, isActive?, branchId?, branchHint? }
 - \`ensure_cash\`: { type, branchId?, branchHint? }
-- \`create_product\`: { type, productName, price, costPrice?, stock?, categoryId?, categoryHint?, productCode?, barcode?, description?, branchId? }
-- \`update_product\`: { type, productId?, productHint, productName?, price?, costPrice?, stock?, stockDelta?, categoryId?, categoryHint?, description? }
+- \`create_product\`: { type, productName, price, costPrice?, stock?, stockMode? ("tracked"|"unlimited" — pakai "unlimited" untuk produk digital/tanpa stok spt Diamond FF, Top-Up Game, Token PLN, Pulsa), categoryId?, categoryHint?, productCode?, barcode?, description?, branchId? }
+- \`update_product\`: { type, productId?, productHint, productName?, price?, costPrice?, stock?, stockDelta?, stockMode? ("tracked"|"unlimited"), categoryId?, categoryHint?, description? }
 - \`update_branch_stock\`: { type, productId?, productHint, branchId?, branchHint?, stock? (set absolut), stockDelta? (+N atau -N) }
 - \`delete_product\`: { type, productId?, productHint }
 - \`create_category\`: { type, categoryName }
@@ -504,6 +507,17 @@ function normalizeRawAction(input: unknown): RawAiAction | null {
     price: numOrNull(o.price ?? o.harga_jual),
     stock: numOrNull(o.stock ?? o.stok),
     stockDelta: numOrNull(o.stockDelta ?? o.stock_delta),
+    stockMode: (() => {
+      const rawMode = String(o.stockMode ?? o.stock_mode ?? "").toLowerCase().trim();
+      if (!rawMode) return null;
+      if (rawMode === "unlimited" || rawMode === "non_stok" || rawMode === "non-stok" || rawMode === "tanpa_stok" || rawMode === "digital") {
+        return "unlimited";
+      }
+      if (rawMode === "tracked" || rawMode === "fisik" || rawMode === "terhitung") {
+        return "tracked";
+      }
+      return null;
+    })(),
     items: rawItems,
     paymentMethod:
       o.paymentMethod === "cash" || o.paymentMethod === "transfer" || o.paymentMethod === "qris" || o.paymentMethod === "debt"

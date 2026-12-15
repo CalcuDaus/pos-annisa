@@ -166,6 +166,7 @@ const SCHEMA_STATEMENTS: string[] = [
     cost_price REAL NOT NULL DEFAULT 0.00,
     price REAL NOT NULL DEFAULT 0.00,
     stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+    stock_mode TEXT NOT NULL DEFAULT 'tracked' CHECK (stock_mode IN ('tracked', 'unlimited')),
     image_url TEXT,
     description TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -348,7 +349,7 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_ai_training_pattern ON ai_training_examples(pattern_template)`,
 ];
 
-const CURRENT_SCHEMA_VERSION = "4";
+const CURRENT_SCHEMA_VERSION = "5";
 
 async function ensureColumn(
   client: Client,
@@ -356,11 +357,22 @@ async function ensureColumn(
   column: string,
   definition: string
 ): Promise<void> {
+  await ensureColumnReturnAdded(client, table, column, definition);
+}
+
+async function ensureColumnReturnAdded(
+  client: Client,
+  table: string,
+  column: string,
+  definition: string
+): Promise<boolean> {
   const info = await client.execute(`PRAGMA table_info(${table})`);
   const exists = info.rows.some((r) => String(r.name) === column);
   if (!exists) {
     await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    return true;
   }
+  return false;
 }
 
 async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<void> {
@@ -389,6 +401,39 @@ async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<
   await ensureColumn(client, "expenses", "account_id", "INTEGER REFERENCES accounts(id) ON DELETE SET NULL");
   await ensureColumn(client, "expenses", "branch_id", "TEXT NOT NULL DEFAULT 'all'");
   await ensureColumn(client, "incomes", "branch_id", "TEXT NOT NULL DEFAULT 'all'");
+  const addedStockMode = await ensureColumnReturnAdded(
+    client,
+    "products",
+    "stock_mode",
+    "TEXT NOT NULL DEFAULT 'tracked'"
+  );
+
+  // One-time smart migration for existing 0-stock digital/PPOB products (e.g. Diamond Free Fire, Token PLN)
+  if (addedStockMode) {
+    await client.execute({
+      sql: `UPDATE products
+            SET stock_mode = 'unlimited', updated_at = ?
+            WHERE stock = 0
+              AND stock_mode = 'tracked'
+              AND (
+                LOWER(name) LIKE '%diamond%' OR
+                LOWER(name) LIKE '%free fire%' OR
+                LOWER(name) LIKE '%mlbb%' OR
+                LOWER(name) LIKE '%mobile legend%' OR
+                LOWER(name) LIKE '%token%' OR
+                LOWER(name) LIKE '%pln%' OR
+                LOWER(name) LIKE '%pulsa%' OR
+                LOWER(name) LIKE '%topup%' OR
+                LOWER(name) LIKE '%top up%' OR
+                LOWER(name) LIKE '%pubg%' OR
+                LOWER(name) LIKE '%roblox%' OR
+                LOWER(name) LIKE '%genshin%' OR
+                LOWER(name) LIKE '%bpjs%' OR
+                LOWER(name) LIKE '%pdam%'
+              )`,
+      args: [new Date().toISOString()],
+    });
+  }
 
   await client.execute({
     sql: "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('schema_version', ?, ?)",
