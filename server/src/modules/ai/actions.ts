@@ -23,7 +23,7 @@ import {
   executeCreateAccount,
   mapAccountRow,
 } from "../accounts";
-import { executeExchangeTransaction, voidExchangeTransaction } from "../exchanges";
+import { executeExchangeTransaction, executePpobProfitRecord, voidExchangeTransaction } from "../exchanges";
 import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
 import { buildVerifiedTransactionDraft } from "./drafts";
 import { matchAccountInText, matchBranchInText } from "./parser";
@@ -456,8 +456,8 @@ function suggestRouteForActions(items: ActionPlanItem[]): SuggestedRoute | undef
   if (first === "adjust_balance" || first === "sync_ledger" || first === "create_account" || first === "update_account" || first === "ensure_cash") {
     return { label: "Buka Rekening & Kas", path: "/accounts" };
   }
-  if (first === "exchange_cash_to_digital" || first === "exchange_digital_to_cash" || first === "void_exchange") {
-    return { label: "Buka Tukar Saldo", path: "/exchanges" };
+  if (first === "exchange_cash_to_digital" || first === "exchange_digital_to_cash" || first === "void_exchange" || first === "record_ppob_profit") {
+    return { label: "Buka Tukar Saldo & PPOB", path: "/exchanges" };
   }
   if (first === "transfer") return { label: "Buka Transfer Kas", path: "/transfers" };
   if (first === "expense" || first === "void_expense") return { label: "Buka Pengeluaran", path: "/expenses" };
@@ -648,6 +648,104 @@ export async function buildVerifiedActionPlan(
         details,
         profitImpact: draft.profitImpact,
         selisih: draft.selisih,
+        warnings,
+        errors,
+        canExecute: errors.length === 0,
+        status: "pending",
+      });
+      continue;
+    }
+
+    // =========================================================================
+    // A2. PPOB / TAGIHAN PROFIT-ONLY RECORD (record_ppob_profit)
+    // For volatile PPOB apps (PLN, PDAM, BPJS, Pulsa) — records profit cleanly without touching volatile wallets!
+    // =========================================================================
+    if (raw.type === "record_ppob_profit") {
+      const serviceName = (raw.serviceName || "Bayar Tagihan Listrik / PPOB").trim();
+      const billAmount =
+        raw.billAmount !== undefined && raw.billAmount !== null && Number(raw.billAmount) > 0
+          ? Math.round(Number(raw.billAmount))
+          : null;
+      const sellingPrice =
+        raw.sellingPrice !== undefined && raw.sellingPrice !== null && Number(raw.sellingPrice) > 0
+          ? Math.round(Number(raw.sellingPrice))
+          : null;
+
+      let profitAmount = Math.round(Number(raw.amount ?? raw.adminFee ?? raw.principalAmount ?? 0));
+      if (profitAmount <= 0 && billAmount !== null && sellingPrice !== null && sellingPrice > billAmount) {
+        profitAmount = sellingPrice - billAmount;
+      }
+
+      if (profitAmount <= 0) {
+        errors.push("Nominal untung PPOB/Tagihan harus lebih dari Rp 0 (atau Harga Jual > Tagihan).");
+      }
+
+      // Optional account credit: ONLY if user explicitly mentioned a target account to receive the profit
+      const explicitAcc =
+        raw.accountId || raw.accountHint
+          ? findAccountFlexible(vAccounts, raw.accountId, raw.accountHint)
+          : null;
+
+      details.push({ label: "Layanan", value: serviceName, tone: "primary" });
+      if (raw.customerName) details.push({ label: "Pelanggan", value: raw.customerName });
+      if (billAmount !== null) details.push({ label: "Nominal Tagihan", value: fmtRp(billAmount) });
+      if (sellingPrice !== null) details.push({ label: "Harga Jual", value: fmtRp(sellingPrice) });
+      details.push({
+        label: "Untung / Laba",
+        value: `+${fmtRp(profitAmount)}`,
+        tone: "success",
+      });
+      if (explicitAcc && profitAmount > 0) {
+        const afterBal = explicitAcc.balance + profitAmount;
+        impacts.push({
+          accountId: explicitAcc.id,
+          accountName: explicitAcc.account_name,
+          role: "target",
+          before: explicitAcc.balance,
+          delta: profitAmount,
+          after: afterBal,
+        });
+        if (errors.length === 0) {
+          explicitAcc.balance = afterBal;
+          explicitAcc.ledgerBalance += profitAmount;
+        }
+      } else {
+        details.push({
+          label: "Saldo Rekening",
+          value: "Tidak diubah (Catat Laba Saja • Selisih Rp 0)",
+          tone: "neutral",
+        });
+      }
+
+      items.push({
+        itemId,
+        index: i + 1,
+        type: "record_ppob_profit",
+        badge: "Untung PPOB",
+        tone: "success",
+        title: `Untung ${serviceName}`,
+        subtitle:
+          billAmount && sellingPrice
+            ? `Tagihan ${fmtRp(billAmount)} → Jual ${fmtRp(sellingPrice)} • Laba +${fmtRp(profitAmount)}`
+            : `Catat laba +${fmtRp(profitAmount)}${explicitAcc ? ` (masuk ${explicitAcc.account_name})` : " (tanpa ubah saldo rekening)"}`,
+        enabled: true,
+        isDestructive: false,
+        params: {
+          serviceName,
+          profitAmount,
+          billAmount,
+          sellingPrice,
+          customerName: raw.customerName || null,
+          accountId: explicitAcc?.id ?? null,
+          accountName: explicitAcc?.account_name ?? null,
+          branchId: scopedBranchId,
+          note: raw.note || raw.description || null,
+        },
+        rawAction: raw,
+        impacts,
+        details,
+        profitImpact: profitAmount,
+        selisih: 0,
         warnings,
         errors,
         canExecute: errors.length === 0,
@@ -2353,6 +2451,48 @@ export async function executeActionPlan(
             recordId: res.data.mutationId,
             recordType: "cash_in",
             message: res.data.mode === "capital" ? "Tambah modal tercatat rapi" : "Pemasukan tercatat rapi",
+            committedAt: now,
+          },
+        });
+        continue;
+      }
+
+      // 4B. PPOB / Tagihan Profit-Only Record
+      if (item.type === "record_ppob_profit") {
+        const accId = p.accountId || p.accountName ? await resolveLiveAccountId(p.accountId, p.accountName) : null;
+        const res = await executePpobProfitRecord({
+          serviceName: String(p.serviceName || "Bayar Tagihan / PPOB"),
+          profitAmount: Number(p.profitAmount || 0),
+          billAmount: p.billAmount ? Number(p.billAmount) : null,
+          sellingPrice: p.sellingPrice ? Number(p.sellingPrice) : null,
+          customerName: p.customerName ? String(p.customerName) : null,
+          accountId: accId,
+          branchId: String(p.branchId || plan.branchId || "all"),
+          note: p.note ? String(p.note) : null,
+          clientTxId: txKey,
+        });
+        if (!res.success || !res.data) throw new Error(res.error?.message || "Gagal mencatat untung PPOB");
+        committedCount++;
+        updatedItems.push({
+          ...item,
+          status: "committed",
+          impacts: res.data.account
+            ? [
+                {
+                  accountId: res.data.account.id,
+                  accountName: res.data.account.name,
+                  role: "target",
+                  before: res.data.account.before,
+                  delta: res.data.account.delta,
+                  after: res.data.account.after,
+                },
+              ]
+            : [],
+          result: {
+            referenceNo: res.data.referenceNo,
+            recordId: res.data.id,
+            recordType: "ppob",
+            message: `Laba PPOB ${res.data.referenceNo} (+${fmtRp(res.data.profitAmount)}) tercatat rapi`,
             committedAt: now,
           },
         });

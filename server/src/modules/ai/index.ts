@@ -9,7 +9,7 @@ import {
   executeCashInTransaction,
   mapAccountRow,
 } from "../accounts";
-import { executeExchangeTransaction, voidExchangeTransaction } from "../exchanges";
+import { executeExchangeTransaction, voidExchangeTransaction, voidPpobProfitRecord } from "../exchanges";
 import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
 import { parseBuiltinMultiActions, parseIndonesianPosIntent } from "./parser";
 import { getAiRuntimeConfig, planWithExternalLlm, saveAiRuntimeConfig, testExternalLlmConnection } from "./llm";
@@ -808,7 +808,9 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             builtinMulti.actions.length >= 2 ||
             builtinMulti.shorthandNotes.length > 0 ||
             Boolean(llmError && builtinMulti.actions.length > 0) ||
-            builtinMulti.actions.some((a) => a.type === "adjust_balance" || a.type === "sync_ledger");
+            builtinMulti.actions.some(
+              (a) => a.type === "adjust_balance" || a.type === "sync_ledger" || a.type === "record_ppob_profit"
+            );
 
           if (hasSpecialOrBatch) {
             const plan = await buildVerifiedActionPlan(
@@ -1247,6 +1249,8 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           voidRes = await voidExchangeTransaction(recordId, reason, voidedBy);
         } else if (recordType === "expense") {
           voidRes = await voidExpenseTransaction(recordId, reason);
+        } else if (recordType === "ppob") {
+          voidRes = await voidPpobProfitRecord(recordId, reason);
         } else {
           return {
             success: false,
@@ -1285,7 +1289,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
     },
     {
       body: t.Object({
-        recordType: t.Union([t.Literal("exchange"), t.Literal("expense")]),
+        recordType: t.Union([t.Literal("exchange"), t.Literal("expense"), t.Literal("ppob")]),
         recordId: t.Numeric(),
         itemId: t.String(),
         reason: t.Optional(t.String()),
@@ -1312,6 +1316,8 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           voidRes = await voidExchangeTransaction(recordId, reason, voidedBy);
         } else if (recordType === "expense") {
           voidRes = await voidExpenseTransaction(recordId, reason);
+        } else if (recordType === "ppob") {
+          voidRes = await voidPpobProfitRecord(recordId, reason);
         } else {
           return {
             success: false,
@@ -1345,7 +1351,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
     },
     {
       body: t.Object({
-        recordType: t.Union([t.Literal("exchange"), t.Literal("expense"), t.Literal("transfer"), t.Literal("cash_in")]),
+        recordType: t.Union([t.Literal("exchange"), t.Literal("expense"), t.Literal("transfer"), t.Literal("cash_in"), t.Literal("ppob")]),
         recordId: t.Numeric(),
         reason: t.Optional(t.String()),
         messageId: t.Optional(t.Numeric()),

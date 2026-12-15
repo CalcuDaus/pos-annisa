@@ -509,6 +509,233 @@ export async function voidExchangeTransaction(
   }
 }
 
+export interface ExecutePpobProfitInput {
+  serviceName: string;
+  profitAmount?: number | null;
+  billAmount?: number | null;
+  sellingPrice?: number | null;
+  customerName?: string | null;
+  accountId?: number | null; // Optional: null = Catat Laba Saja (tanpa ubah saldo rekening volatile!)
+  branchId?: string;
+  note?: string | null;
+  clientTxId?: string;
+}
+
+export interface ExecutePpobProfitResult {
+  success: boolean;
+  data?: {
+    id: number;
+    referenceNo: string;
+    serviceName: string;
+    profitAmount: number;
+    billAmount: number | null;
+    sellingPrice: number | null;
+    account?: { id: number; name: string; before: number; delta: number; after: number } | null;
+    description: string;
+    branchId: string;
+    createdAt: string;
+    idempotentReplay?: boolean;
+  };
+  error?: { code: string; message: string };
+}
+
+export async function executePpobProfitRecord(
+  input: ExecutePpobProfitInput
+): Promise<ExecutePpobProfitResult> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+
+  const serviceName = (input.serviceName || "Bayar Tagihan / PPOB").trim();
+  const billAmount =
+    input.billAmount !== undefined && input.billAmount !== null && Number(input.billAmount) > 0
+      ? Math.round(Number(input.billAmount))
+      : null;
+  const sellingPrice =
+    input.sellingPrice !== undefined && input.sellingPrice !== null && Number(input.sellingPrice) > 0
+      ? Math.round(Number(input.sellingPrice))
+      : null;
+
+  let profitAmount =
+    input.profitAmount !== undefined && input.profitAmount !== null && Number.isFinite(Number(input.profitAmount))
+      ? Math.round(Number(input.profitAmount))
+      : 0;
+
+  if (profitAmount <= 0 && billAmount !== null && sellingPrice !== null && sellingPrice > billAmount) {
+    profitAmount = sellingPrice - billAmount;
+  }
+
+  if (!Number.isFinite(profitAmount) || profitAmount <= 0) {
+    return {
+      success: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Nominal untung PPOB/Tagihan harus lebih dari Rp 0 (atau pastikan Harga Jual > Nominal Tagihan).",
+      },
+    };
+  }
+
+  const branchId = (input.branchId || "all").trim() || "all";
+  const accountId =
+    input.accountId !== undefined && input.accountId !== null && Number(input.accountId) > 0
+      ? Number(input.accountId)
+      : null;
+
+  const descParts = [`[PPOB] ${serviceName}`];
+  if (input.customerName && input.customerName.trim()) {
+    descParts.push(`a.n. ${input.customerName.trim()}`);
+  }
+  if (billAmount !== null && sellingPrice !== null) {
+    descParts.push(`Tagihan Rp ${billAmount.toLocaleString("id-ID")} → Jual Rp ${sellingPrice.toLocaleString("id-ID")}`);
+  } else if (billAmount !== null) {
+    descParts.push(`Tagihan Rp ${billAmount.toLocaleString("id-ID")}`);
+  }
+  if (input.note && input.note.trim()) {
+    descParts.push(input.note.trim());
+  }
+  const description = descParts.join(" • ");
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+  try {
+    const cached = await checkIdempotency<ExecutePpobProfitResult>(tx, input.clientTxId);
+    if (cached && cached.success && cached.data) {
+      await tx.rollback();
+      return { ...cached, data: { ...cached.data, idempotentReplay: true } };
+    }
+
+    const now = new Date().toISOString();
+    const wibToday = getWibDateString();
+
+    let accountSummary: { id: number; name: string; before: number; delta: number; after: number } | null = null;
+    let resolvedBranchId = branchId;
+
+    const incInsert = await tx.execute({
+      sql: `INSERT INTO incomes (date, amount, source_type, source_id, description, branch_id, created_at)
+            VALUES (?, ?, 'ppob_profit', ?, ?, ?, ?)`,
+      args: [wibToday, profitAmount, accountId, description, resolvedBranchId, now],
+    });
+    const incomeId = Number(incInsert.lastInsertRowid);
+
+    if (accountId !== null) {
+      const accRes = await tx.execute({
+        sql: "SELECT id, account_name, balance, branch_id FROM accounts WHERE id = ? LIMIT 1",
+        args: [accountId],
+      });
+      const accRow = accRes.rows[0];
+      if (!accRow) {
+        await tx.rollback();
+        return { success: false, error: { code: "NOT_FOUND", message: "Rekening tujuan untung tidak ditemukan." } };
+      }
+      const before = toNum(accRow.balance);
+      const after = before + profitAmount;
+      const accName = toStr(accRow.account_name);
+      const accBranch = toStr(accRow.branch_id, "all");
+      if (resolvedBranchId === "all" && accBranch !== "all") {
+        resolvedBranchId = accBranch;
+        await tx.execute({ sql: "UPDATE incomes SET branch_id = ? WHERE id = ?", args: [resolvedBranchId, incomeId] });
+      }
+
+      await tx.execute({
+        sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+        args: [after, now, accountId],
+      });
+      await tx.execute({
+        sql: `INSERT INTO account_mutations
+              (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+              VALUES (?, 'in', ?, ?, 'ppob_profit', ?, ?, ?)`,
+        args: [accountId, profitAmount, after, incomeId, description, now],
+      });
+
+      accountSummary = { id: accountId, name: accName, before, delta: profitAmount, after };
+    }
+
+    const result: ExecutePpobProfitResult = {
+      success: true,
+      data: {
+        id: incomeId,
+        referenceNo: `PPOB-${incomeId}`,
+        serviceName,
+        profitAmount,
+        billAmount,
+        sellingPrice,
+        account: accountSummary,
+        description,
+        branchId: resolvedBranchId,
+        createdAt: now,
+      },
+    };
+
+    await saveIdempotency(tx, input.clientTxId, result);
+    await tx.commit();
+    return result;
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
+export async function voidPpobProfitRecord(
+  incomeId: number,
+  reason: string
+): Promise<{ success: boolean; message?: string; error?: { code: string; message: string } }> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database unconfigured" } };
+  }
+  const db = await getDb();
+  const tx = await db.transaction("write");
+  try {
+    const res = await tx.execute({
+      sql: "SELECT * FROM incomes WHERE id = ? AND source_type = 'ppob_profit' LIMIT 1",
+      args: [incomeId],
+    });
+    const row = res.rows[0];
+    if (!row) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Catatan untung PPOB tidak ditemukan atau sudah dibatalkan." } };
+    }
+
+    const amount = toNum(row.amount);
+    const linkedAccountId = toNullableNum(row.source_id);
+    const now = new Date().toISOString();
+
+    if (linkedAccountId && linkedAccountId > 0) {
+      const accRes = await tx.execute({
+        sql: "SELECT id, balance FROM accounts WHERE id = ? LIMIT 1",
+        args: [linkedAccountId],
+      });
+      if (accRes.rows[0]) {
+        const curBal = toNum(accRes.rows[0].balance);
+        if (curBal < amount) {
+          await tx.rollback();
+          return {
+            success: false,
+            error: { code: "INSUFFICIENT_FUNDS", message: "Saldo rekening tidak cukup untuk membalikkan untung PPOB ini." },
+          };
+        }
+        const nextBal = curBal - amount;
+        await tx.execute({
+          sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+          args: [nextBal, now, linkedAccountId],
+        });
+        await tx.execute({
+          sql: `INSERT INTO account_mutations
+                (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+                VALUES (?, 'out', ?, ?, 'ppob_profit_void', ?, ?, ?)`,
+          args: [linkedAccountId, amount, nextBal, incomeId, `[VOID PPOB-${incomeId}] ${reason}`, now],
+        });
+      }
+    }
+
+    await tx.execute({ sql: "DELETE FROM incomes WHERE id = ?", args: [incomeId] });
+    await tx.commit();
+    return { success: true, message: `Catatan untung PPOB-${incomeId} (Rp ${amount.toLocaleString("id-ID")}) berhasil dibatalkan.` };
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
 const EXCHANGE_JOIN_SELECT = `
   SELECT e.*,
          da.id AS da_id, da.account_name AS da_name, da.balance AS da_balance,
@@ -595,6 +822,80 @@ export const exchangesModule = new Elysia({ prefix: "/exchanges" })
         reason: t.String(),
         voidedBy: t.Optional(t.String()),
         role: t.Optional(t.String()),
+      }),
+    }
+  )
+  .get("/ppob-profit", async ({ query }) => {
+    try {
+      if (!isDbConfigured()) return { success: true, data: [] };
+      const branchId = String(query.branchId || "all");
+      const limit = Math.min(Math.max(Number(query.limit) || 30, 5), 100);
+      const db = await getDb();
+      const res = await db.execute({
+        sql: `SELECT i.*, a.account_name
+              FROM incomes i
+              LEFT JOIN accounts a ON a.id = i.source_id
+              WHERE i.source_type = 'ppob_profit'
+              ORDER BY i.created_at DESC, i.id DESC
+              LIMIT ?`,
+        args: [limit],
+      });
+      const rows = res.rows
+        .map((r) => ({
+          id: toNum(r.id),
+          reference_no: `PPOB-${toNum(r.id)}`,
+          date: toStr(r.date),
+          amount: toNum(r.amount),
+          description: toStr(r.description),
+          branch_id: toStr(r.branch_id, "all"),
+          account_id: toNullableNum(r.source_id),
+          account_name: toNullableStr(r.account_name),
+          created_at: toStr(r.created_at),
+        }))
+        .filter((r) => branchId === "all" || r.branch_id === branchId || r.branch_id === "all");
+
+      return { success: true, data: rows };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  })
+  .post(
+    "/ppob-profit",
+    async ({ body }) => {
+      return executePpobProfitRecord({
+        serviceName: body.serviceName,
+        profitAmount: body.profitAmount,
+        billAmount: body.billAmount,
+        sellingPrice: body.sellingPrice,
+        customerName: body.customerName,
+        accountId: body.accountId ?? null,
+        branchId: body.branchId,
+        note: body.note,
+        clientTxId: body.clientTxId,
+      });
+    },
+    {
+      body: t.Object({
+        serviceName: t.String(),
+        profitAmount: t.Optional(t.Nullable(t.Numeric())),
+        billAmount: t.Optional(t.Nullable(t.Numeric())),
+        sellingPrice: t.Optional(t.Nullable(t.Numeric())),
+        customerName: t.Optional(t.Nullable(t.String())),
+        accountId: t.Optional(t.Nullable(t.Numeric())),
+        branchId: t.Optional(t.String()),
+        note: t.Optional(t.Nullable(t.String())),
+        clientTxId: t.Optional(t.String()),
+      }),
+    }
+  )
+  .post(
+    "/ppob-profit/:id/void",
+    async ({ params, body }) => {
+      return voidPpobProfitRecord(Number(params.id), body.reason || "Dibatalkan kasir");
+    },
+    {
+      body: t.Object({
+        reason: t.Optional(t.String()),
       }),
     }
   );

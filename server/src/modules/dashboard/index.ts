@@ -64,8 +64,12 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
               todayCashToDigitalCount: 0,
               todayDigitalToCashFee: 0,
               todayDigitalToCashCount: 0,
+              todayPpobFee: 0,
+              todayPpobCount: 0,
               monthFee: 0,
               monthCount: 0,
+              monthPpobFee: 0,
+              monthPpobCount: 0,
               periodFee: 0,
               periodCount: 0,
             },
@@ -109,8 +113,8 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT amount, source_type, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
-          args: [range.startIso, range.endIso],
+          sql: "SELECT amount, source_type, branch_id, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
+          args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
           sql: "SELECT amount, category, account_id, branch_id, created_at, date FROM expenses WHERE created_at >= ? AND created_at <= ?",
@@ -176,16 +180,31 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       );
 
       // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale!)
-      const allIncomes = incomesRes.rows.map((r) => ({
-        amount: toNum(r.amount),
-        source_type: toStr(r.source_type),
-        created_at: toStr(r.created_at),
-      }));
+      const allFetchedIncomes = incomesRes.rows
+        .map((r) => ({
+          amount: toNum(r.amount),
+          source_type: toStr(r.source_type),
+          branch_id: toStr(r.branch_id, "all"),
+          created_at: toStr(r.created_at),
+        }))
+        .filter((i) => matchesBranch(i.branch_id, branchId));
+
+      const allIncomes = allFetchedIncomes.filter(
+        (i) => i.created_at >= range.startIso && i.created_at <= range.endIso
+      );
       const retailProfitAmount = allIncomes
         .filter((i) => i.source_type === "retail_sale")
         .reduce((s, i) => s + i.amount, 0);
+      const ppobProfitItems = allIncomes.filter((i) => i.source_type === "ppob_profit");
+      const ppobProfitAmount = ppobProfitItems.reduce((s, i) => s + i.amount, 0);
+      const monthPpobItems = allFetchedIncomes.filter(
+        (i) =>
+          i.source_type === "ppob_profit" &&
+          i.created_at >= monthRange.startIso &&
+          i.created_at <= monthRange.endIso
+      );
       const otherIncomeItems = allIncomes.filter(
-        (i) => i.source_type !== "exchange_admin" && i.source_type !== "retail_sale"
+        (i) => i.source_type !== "exchange_admin" && i.source_type !== "retail_sale" && i.source_type !== "ppob_profit"
       );
       const otherIncomeAmount = otherIncomeItems.reduce((s, i) => s + i.amount, 0);
 
@@ -193,9 +212,9 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const exchangeFeeAmount = validExchanges.reduce((s, x) => s + x.fee, 0);
       const exchangePrincipalAmount = validExchanges.reduce((s, x) => s + x.principal, 0);
 
-      // Total inflow = Retail revenue + Agency exchange admin profit + Other non-duplicate incomes (zero double-counting!)
-      const totalInflow = retailSalesAmount + exchangeFeeAmount + otherIncomeAmount;
-      const totalProfit = retailProfitAmount + exchangeFeeAmount + otherIncomeAmount;
+      // Total inflow = Retail revenue + Agency exchange admin profit + PPOB profit + Other non-duplicate incomes (zero double-counting!)
+      const totalInflow = retailSalesAmount + exchangeFeeAmount + ppobProfitAmount + otherIncomeAmount;
+      const totalProfit = retailProfitAmount + exchangeFeeAmount + ppobProfitAmount + otherIncomeAmount;
 
       // Filter expenses by branch
       const allExpenses = expensesRes.rows.map((e) => {
@@ -242,26 +261,35 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const todayExVolume = todayExList.reduce((s, x) => s + x.principal, 0);
       const todayC2D = todayExList.filter((e) => e.type === "cash_to_digital");
       const todayD2C = todayExList.filter((e) => e.type === "digital_to_cash");
+      const todayPpobList = allFetchedIncomes.filter(
+        (i) => i.source_type === "ppob_profit" && isToday(i.created_at)
+      );
+      const todayPpobFee = todayPpobList.reduce((s, x) => s + x.amount, 0);
+      const monthPpobFee = monthPpobItems.reduce((s, x) => s + x.amount, 0);
       const financialServiceFee = {
-        todayFee: todayExFees,
-        todayCount: todayExList.length,
+        todayFee: todayExFees + todayPpobFee,
+        todayCount: todayExList.length + todayPpobList.length,
         todayVolume: todayExVolume,
         todayCashToDigitalFee: todayC2D.reduce((s, x) => s + x.fee, 0),
         todayCashToDigitalCount: todayC2D.length,
         todayDigitalToCashFee: todayD2C.reduce((s, x) => s + x.fee, 0),
         todayDigitalToCashCount: todayD2C.length,
-        monthFee: monthExchanges.reduce((s, x) => s + x.fee, 0),
-        monthCount: monthExchanges.length,
-        periodFee: exchangeFeeAmount,
-        periodCount: validExchanges.length,
+        todayPpobFee,
+        todayPpobCount: todayPpobList.length,
+        monthFee: monthExchanges.reduce((s, x) => s + x.fee, 0) + monthPpobFee,
+        monthCount: monthExchanges.length + monthPpobItems.length,
+        monthPpobFee,
+        monthPpobCount: monthPpobItems.length,
+        periodFee: exchangeFeeAmount + ppobProfitAmount,
+        periodCount: validExchanges.length + ppobProfitItems.length,
       };
       const todayOtherInc = otherIncomeItems.filter((i) => isToday(i.created_at)).reduce((s, x) => s + x.amount, 0);
       const todayRetailProfit = allIncomes
         .filter((i) => i.source_type === "retail_sale" && isToday(i.created_at))
         .reduce((s, x) => s + x.amount, 0);
 
-      const todayIncome = todaySales + todayExFees + todayOtherInc;
-      const todayProfit = todayRetailProfit + todayExFees + todayOtherInc;
+      const todayIncome = todaySales + todayExFees + todayPpobFee + todayOtherInc;
+      const todayProfit = todayRetailProfit + todayExFees + todayPpobFee + todayOtherInc;
       const todayExpense = validExpenses.filter((e) => isToday(e.created_at)).reduce((s, x) => s + x.amount, 0);
 
       const incomeItems = [

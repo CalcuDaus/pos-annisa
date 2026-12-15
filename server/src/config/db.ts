@@ -257,6 +257,7 @@ const SCHEMA_STATEMENTS: string[] = [
     source_type TEXT NOT NULL,
     source_id INTEGER,
     description TEXT,
+    branch_id TEXT NOT NULL DEFAULT 'all',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
   `CREATE TABLE IF NOT EXISTS expenses (
@@ -347,7 +348,7 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_ai_training_pattern ON ai_training_examples(pattern_template)`,
 ];
 
-const CURRENT_SCHEMA_VERSION = "3";
+const CURRENT_SCHEMA_VERSION = "4";
 
 async function ensureColumn(
   client: Client,
@@ -387,6 +388,7 @@ async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<
   await ensureColumn(client, "exchange_transactions", "fee_settlement", "TEXT NOT NULL DEFAULT 'add_cash'");
   await ensureColumn(client, "expenses", "account_id", "INTEGER REFERENCES accounts(id) ON DELETE SET NULL");
   await ensureColumn(client, "expenses", "branch_id", "TEXT NOT NULL DEFAULT 'all'");
+  await ensureColumn(client, "incomes", "branch_id", "TEXT NOT NULL DEFAULT 'all'");
 
   await client.execute({
     sql: "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('schema_version', ?, ?)",

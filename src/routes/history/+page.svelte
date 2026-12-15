@@ -15,14 +15,15 @@
     ChevronRight,
     FileText,
     CheckCircle2,
-    Ban
+    Ban,
+    Zap
   } from "lucide-svelte";
   import { api } from "$lib/api";
   import { branch } from "$lib/stores/branch.svelte";
   import { ui } from "$lib/stores/ui.svelte";
   import ReceiptModal from "$lib/components/ReceiptModal.svelte";
 
-  type TxType = "all" | "sale" | "exchange" | "transfer" | "expense";
+  type TxType = "all" | "sale" | "exchange" | "ppob" | "transfer" | "expense";
   type PeriodType = "today" | "yesterday" | "7d" | "30d" | "all";
 
   let items = $state<any[]>([]);
@@ -35,6 +36,8 @@
     exchangeCount: 0,
     exchangeVolume: 0,
     exchangeFeeTotal: 0,
+    ppobCount: 0,
+    ppobProfitTotal: 0,
     netProfitTotal: 0,
     transferCount: 0,
     expenseCount: 0,
@@ -58,6 +61,7 @@
     { id: "all", label: "Semua" },
     { id: "sale", label: "Penjualan" },
     { id: "exchange", label: "Tukar Saldo" },
+    { id: "ppob", label: "PPOB / Tagihan" },
     { id: "transfer", label: "Transfer" },
     { id: "expense", label: "Pengeluaran" },
   ];
@@ -128,6 +132,8 @@
         return { icon: ShoppingCart, badgeClass: "tag-sale", iconClass: "icon-sale" };
       case "exchange":
         return { icon: ArrowLeftRight, badgeClass: "tag-exchange", iconClass: "icon-exchange" };
+      case "ppob":
+        return { icon: Zap, badgeClass: "tag-ppob", iconClass: "icon-ppob" };
       case "transfer":
         return { icon: Send, badgeClass: "tag-transfer", iconClass: "icon-transfer" };
       case "expense":
@@ -158,10 +164,12 @@
             ...summary,
             ...s,
             salesProfitTotal: Number(s.salesProfitTotal || 0),
+            ppobCount: Number(s.ppobCount || 0),
+            ppobProfitTotal: Number(s.ppobProfitTotal || 0),
             netProfitTotal:
               s.netProfitTotal !== undefined
                 ? Number(s.netProfitTotal)
-                : Number(s.exchangeFeeTotal || 0) + Number(s.salesProfitTotal || 0),
+                : Number(s.exchangeFeeTotal || 0) + Number(s.salesProfitTotal || 0) + Number(s.ppobProfitTotal || 0),
           };
         }
         currentPage = 1;
@@ -360,7 +368,9 @@
     <div class="card stat-mini stat-profit">
       <span class="stat-label">Laba Bersih</span>
       <strong class="stat-value font-mono amt-in">+{formatRp(summary.netProfitTotal)}</strong>
-      <span class="stat-note">Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}</span>
+      <span class="stat-note">
+        Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}{#if summary.ppobProfitTotal > 0} + PPOB {formatRp(summary.ppobProfitTotal)}{/if}
+      </span>
     </div>
   </div>
 
@@ -1076,6 +1086,11 @@
     color: var(--palette-peach);
   }
 
+  .icon-ppob {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+  }
+
   .icon-transfer {
     background: rgba(59, 130, 246, 0.14);
     color: #3b82f6;
@@ -1146,6 +1161,11 @@
   .tag-sale {
     background: rgba(16, 185, 129, 0.15);
     color: var(--success);
+  }
+
+  .tag-ppob {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
   }
 
   .tag-exchange {

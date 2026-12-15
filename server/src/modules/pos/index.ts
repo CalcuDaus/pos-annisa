@@ -15,7 +15,7 @@ interface ProductRow {
 export interface TransactionLogItem {
   uid: string;
   id: number;
-  type: "sale" | "exchange" | "transfer" | "expense";
+  type: "sale" | "exchange" | "ppob" | "transfer" | "expense";
   typeLabel: string;
   reference: string;
   title: string;
@@ -92,13 +92,14 @@ async function fetchTransactionLogs(options: {
 
   const includeSales = type === "all" || type === "sale";
   const includeExchanges = type === "all" || type === "exchange";
+  const includePpob = type === "all" || type === "ppob";
   const includeTransfers = type === "all" || type === "transfer";
   const includeExpenses = type === "all" || type === "expense";
 
   const timeWhere = startIso && endIso ? "WHERE created_at >= ? AND created_at <= ?" : "";
   const timeArgs = startIso && endIso ? [startIso, endIso] : [];
 
-  const [salesRes, exchangesRes, transfersRes, expensesRes] = await Promise.all([
+  const [salesRes, exchangesRes, ppobRes, transfersRes, expensesRes] = await Promise.all([
     includeSales
       ? db.execute({
           sql: `SELECT
@@ -132,6 +133,20 @@ async function fetchTransactionLogs(options: {
                 LEFT JOIN users u ON u.id = e.user_id
                 ${startIso && endIso ? "WHERE e.created_at >= ? AND e.created_at <= ?" : ""}
                 ORDER BY e.created_at DESC, e.id DESC
+                LIMIT ?`,
+          args: [...timeArgs, perTableLimit],
+        })
+      : Promise.resolve({ rows: [] }),
+    includePpob
+      ? db.execute({
+          sql: `SELECT
+                  i.id, i.date, i.amount, i.source_id, i.description, i.branch_id, i.created_at,
+                  a.account_name, a.branch_id AS account_branch_id
+                FROM incomes i
+                LEFT JOIN accounts a ON a.id = i.source_id
+                WHERE i.source_type = 'ppob_profit'
+                ${startIso && endIso ? "AND i.created_at >= ? AND i.created_at <= ?" : ""}
+                ORDER BY i.created_at DESC, i.id DESC
                 LIMIT ?`,
           args: [...timeArgs, perTableLimit],
         })
@@ -339,6 +354,46 @@ async function fetchTransactionLogs(options: {
     });
   }
 
+  for (const row of ppobRes.rows) {
+    const id = toNum(row.id);
+    const incBranch = toStr(row.branch_id, "all");
+    const accBranch = toStr(row.account_branch_id, "all");
+    const resolvedBranch = incBranch !== "all" ? incBranch : accBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+
+    const profit = toNum(row.amount);
+    const desc = toStr(row.description, "Untung Tagihan / PPOB");
+    const cleanDesc = desc.replace(/^\[PPOB\]\s*/i, "");
+    const parts = cleanDesc.split("•").map((s) => s.trim()).filter(Boolean);
+    const title = parts[0] || "Untung Tagihan / PPOB";
+    const accountName = toNullableStr(row.account_name);
+    const subtitleParts = parts.slice(1);
+    if (accountName) subtitleParts.push(`Masuk ${accountName}`);
+    else subtitleParts.push("Catat Laba Saja");
+
+    logs.push({
+      uid: `ppob-${id}`,
+      id,
+      type: "ppob",
+      typeLabel: "Untung PPOB",
+      reference: `PPOB-${id}`,
+      title,
+      subtitle: subtitleParts.join(" • "),
+      amount: profit,
+      fee: profit,
+      profit,
+      direction: "in",
+      accountLabel: accountName || "Laba Saja (Non-Rekening)",
+      paymentMethod: accountName ? `Laba ke ${accountName}` : "Laba Saja",
+      branchId: resolvedBranch,
+      cashierName: null,
+      customerName: null,
+      note: desc,
+      isVoided: false,
+      createdAt: toStr(row.created_at),
+    });
+  }
+
   for (const row of transfersRes.rows) {
     const id = toNum(row.id);
     const fromBranch = toStr(row.from_branch_id, "all");
@@ -457,6 +512,8 @@ export const posModule = new Elysia({ prefix: "/pos" })
               exchangeCount: 0,
               exchangeVolume: 0,
               exchangeFeeTotal: 0,
+              ppobCount: 0,
+              ppobProfitTotal: 0,
               netProfitTotal: 0,
               transferCount: 0,
               expenseCount: 0,
@@ -502,6 +559,7 @@ export const posModule = new Elysia({ prefix: "/pos" })
 
       const salesItems = activeItems.filter((item) => item.type === "sale");
       const exchangeItems = activeItems.filter((item) => item.type === "exchange");
+      const ppobItems = activeItems.filter((item) => item.type === "ppob");
       const transferItems = activeItems.filter((item) => item.type === "transfer");
       const expenseItems = activeItems.filter((item) => item.type === "expense");
 
@@ -510,7 +568,8 @@ export const posModule = new Elysia({ prefix: "/pos" })
       const salesTotal = salesItems.reduce((sum, s) => sum + s.amount, 0);
       const salesProfitTotal = salesItems.reduce((sum, s) => sum + s.profit, 0);
       const exchangeFeeTotal = exchangeItems.reduce((sum, e) => sum + e.fee, 0);
-      const netProfitTotal = exchangeFeeTotal + salesProfitTotal;
+      const ppobProfitTotal = ppobItems.reduce((sum, p) => sum + p.profit, 0);
+      const netProfitTotal = exchangeFeeTotal + salesProfitTotal + ppobProfitTotal;
 
       return {
         success: true,
@@ -525,6 +584,8 @@ export const posModule = new Elysia({ prefix: "/pos" })
             exchangeCount: exchangeItems.length,
             exchangeVolume: exchangeItems.reduce((sum, e) => sum + e.amount, 0),
             exchangeFeeTotal,
+            ppobCount: ppobItems.length,
+            ppobProfitTotal,
             netProfitTotal,
             transferCount: transferItems.length,
             expenseCount: expenseItems.length,

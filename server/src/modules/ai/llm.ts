@@ -50,6 +50,7 @@ const VALID_ACTION_TYPES = new Set<AiActionType>([
   "expense",
   "cash_in_income",
   "cash_in_capital",
+  "record_ppob_profit",
   "adjust_balance",
   "sync_ledger",
   "void_exchange",
@@ -362,6 +363,8 @@ Setiap elemen di \`actions\` adalah objek dengan \`type\` dan parameter relevan:
 - \`expense\`: { type, principalAmount, category?, accountId?, accountHint?, note? }
 - \`cash_in_income\`: { type, principalAmount, accountId?, accountHint, note? }
 - \`cash_in_capital\`: { type, principalAmount, accountId?, accountHint, note? }
+- \`record_ppob_profit\`: { type, serviceName (mis. "Bayar Tagihan Listrik PLN"|"Token Listrik"|"PDAM"|"BPJS"|"Pulsa/Kuota"), amount (untung/laba langsung, mis. 2000 atau 3000), billAmount? (tagihan/modal opsional, mis. 48771), sellingPrice? (harga jual opsional, mis. 50000 -> untung otomatis = sellingPrice - billAmount), customerName?, accountId? (NULL secara default untuk catat laba saja tanpa mengubah saldo rekening volatile!), accountHint? (isi HANYA jika user eksplisit minta laba masuk rekening tertentu), note? }
+  *PENTING PPOB/TAGIHAN*: Untuk bayar tagihan listrik/PLN/PDAM/BPJS/pulsa/token/PPOB dimana user hanya ingin mencatat untungnya (mis. "bayar listrik untung 2rb", "listrik tagihan 48771 jual 50rb a.n dahlia"), SELALU pakai \`record_ppob_profit\` dengan \`accountId: null\` kecuali user minta masuk rekening tertentu!
 - \`adjust_balance\`: { type, accountId?, accountHint, targetBalance (saldo riil baru!), syncHistoricalDiscrepancy? (bool, true jika user juga minta nolkan selisih historis), reason? }
 - \`sync_ledger\`: { type, accountId?, accountHint ("all" untuk semua rekening berselisih, atau nama rekening spesifik) }
 - \`void_exchange\`: { type, recordId?, referenceNo?, reason? }
@@ -480,6 +483,9 @@ function normalizeRawAction(input: unknown): RawAiAction | null {
     recordId: numOrNull(o.recordId ?? o.record_id ?? o.id),
     referenceNo: strOrNull(o.referenceNo ?? o.reference_no),
     reason: strOrNull(o.reason ?? o.alasan),
+    serviceName: strOrNull(o.serviceName ?? o.service_name ?? o.layanan),
+    billAmount: numOrNull(o.billAmount ?? o.bill_amount ?? o.tagihan),
+    sellingPrice: numOrNull(o.sellingPrice ?? o.selling_price ?? o.harga_jual),
     category: strOrNull(o.category),
     note: strOrNull(o.note ?? o.catatan),
     description: strOrNull(o.description ?? o.deskripsi),

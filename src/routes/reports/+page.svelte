@@ -209,9 +209,9 @@
         </div>
         <span class="kpi-sub">
           {#if (summaryData?.financialServiceFee?.todayCount || 0) > 0}
-            Hari ini ({summaryData.financialServiceFee.todayCount} trx) • Beli {formatRp(summaryData.financialServiceFee.todayCashToDigitalFee || 0)} · Tarik {formatRp(summaryData.financialServiceFee.todayDigitalToCashFee || 0)}
+            Hari ini ({summaryData.financialServiceFee.todayCount} trx) • Beli {formatRp(summaryData.financialServiceFee.todayCashToDigitalFee || 0)} · Tarik {formatRp(summaryData.financialServiceFee.todayDigitalToCashFee || 0)}{#if (summaryData?.financialServiceFee?.todayPpobFee || 0) > 0} · PPOB {formatRp(summaryData.financialServiceFee.todayPpobFee)}{/if}
           {:else}
-            Hari ini (0 transaksi jasa agen / tukar saldo)
+            Hari ini (0 transaksi jasa agen / tukar saldo / PPOB)
           {/if}
         </span>
         <div class="fee-month-row">

@@ -31,7 +31,8 @@
     Ban,
     Undo2,
     ShieldCheck,
-    PlusCircle
+    PlusCircle,
+    Zap
   } from "lucide-svelte";
   import { api, API_URL, getStoredToken } from "$lib/api";
   import { alertSuccess, alertError, alertWarning, Swal } from "$lib/swal";
@@ -40,7 +41,7 @@
   import { ui } from "$lib/stores/ui.svelte";
 
   // Form States
-  let type = $state<"cash_to_digital" | "digital_to_cash">("cash_to_digital");
+  let type = $state<"cash_to_digital" | "digital_to_cash" | "ppob_profit">("cash_to_digital");
   let feeSettlement = $state<"deduct_cash" | "add_digital">("deduct_cash");
   let principalAmount = $state<number>(100000);
   let selectedAccountId = $state<number>(0);
@@ -49,6 +50,33 @@
   let customerName = $state("");
   let customerPhone = $state("");
   let note = $state("");
+
+  // PPOB / Tagihan Profit-Only States
+  let ppobServiceName = $state("Bayar Tagihan Listrik PLN");
+  let ppobInputMode = $state<"rate" | "calculator">("rate");
+  let ppobProfitAmount = $state<number>(2000);
+  let ppobBillAmount = $state<number | null>(null);
+  let ppobSellingPrice = $state<number | null>(null);
+  let ppobAccountId = $state<number>(0); // 0 = Catat Laba Saja (tidak ubah saldo rekening)
+  let ppobHistory = $state<any[]>([]);
+
+  const ppobServicePresets = [
+    "Bayar Tagihan Listrik PLN",
+    "Token Listrik PLN",
+    "Bayar PDAM",
+    "Bayar BPJS",
+    "Pulsa / Paket Data",
+    "Tagihan / PPOB Lainnya",
+  ];
+
+  const ppobRatePresets = [
+    { label: "Rp 1.500", val: 1500 },
+    { label: "Rp 2.000", val: 2000 },
+    { label: "Rp 2.500", val: 2500 },
+    { label: "Rp 3.000", val: 3000 },
+    { label: "Rp 4.000", val: 4000 },
+    { label: "Rp 5.000", val: 5000 },
+  ];
 
   // Fee Calculation & Custom Fee Override
   let feeMode = $state<"auto" | "custom">("auto");
@@ -95,7 +123,7 @@
   ];
 
   // History Filter & Pagination States (5 Hari Terakhir)
-  let filterType = $state<"all" | "cash_to_digital" | "digital_to_cash">("all");
+  let filterType = $state<"all" | "cash_to_digital" | "digital_to_cash" | "ppob_profit">("all");
   let searchQuery = $state("");
   let currentPage = $state(1);
   const itemsPerPage = 6;
@@ -191,6 +219,41 @@
 
   let totalTransaction = $derived(settlementPreview.totalCustomerAmount);
 
+  // PPOB smart rounding calculator & effective profit
+  let ppobRoundingSuggestions = $derived.by(() => {
+    const bill = Math.round(Number(ppobBillAmount || 0));
+    if (bill <= 0) return [];
+    const baseCeil = Math.ceil((bill + 1000) / 1000) * 1000;
+    const candidates = [
+      baseCeil,
+      baseCeil + 1000,
+      baseCeil + 2000,
+      Math.ceil((bill + 2000) / 5000) * 5000,
+    ];
+    const unique = Array.from(new Set(candidates))
+      .filter((sell) => sell > bill)
+      .sort((a, b) => a - b)
+      .slice(0, 4);
+    return unique.map((sell) => ({
+      sellingPrice: sell,
+      profit: sell - bill,
+    }));
+  });
+
+  let effectivePpobProfit = $derived.by(() => {
+    if (ppobInputMode === "calculator") {
+      const bill = Math.round(Number(ppobBillAmount || 0));
+      const sell = Math.round(Number(ppobSellingPrice || 0));
+      if (bill > 0 && sell > bill) return sell - bill;
+      return 0;
+    }
+    return Math.max(0, Math.round(Number(ppobProfitAmount || 0)));
+  });
+
+  let selectedPpobAccount = $derived(
+    ppobAccountId > 0 ? accounts.find((a) => a.id === ppobAccountId) || null : null
+  );
+
   // Accounts filtering (strictly separated Digital vs Cash to guarantee ZERO selisih)
   let activeAccounts = $derived(accounts.filter((a) => a.is_active));
   let digitalAccounts = $derived(
@@ -225,9 +288,33 @@
     return noteUpper.includes("[VOID") || noteUpper.includes("[BATAL");
   }
 
+  // Combine exchange + PPOB profit history sorted newest first (5 Hari Terakhir)
+  let combinedHistory = $derived.by(() => {
+    const normalizedPpob = (ppobHistory || []).map((p) => ({
+      id: p.id,
+      reference_no: `PPOB-${p.id}`,
+      type: "ppob_profit",
+      principal_amount: 0,
+      admin_fee: Number(p.amount || 0),
+      total_received: Number(p.amount || 0),
+      note: p.description || "Untung Tagihan / PPOB",
+      created_at: p.created_at,
+      account_id: p.source_id ? Number(p.source_id) : null,
+      digital_account: {
+        account_name: p.source_id
+          ? accounts.find((a) => a.id === Number(p.source_id))?.account_name || "Masuk Rekening"
+          : "Catat Laba Saja (Anti-Selisih)",
+      },
+      isPpob: true,
+    }));
+    return [...history, ...normalizedPpob].sort(
+      (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+    );
+  });
+
   // Filter 5 Hari Terakhir
   let last5DaysHistory = $derived(
-    history.filter((ex) => {
+    combinedHistory.filter((ex) => {
       if (!ex.created_at) return true;
       const exDate = new Date(ex.created_at);
       return exDate >= fiveDaysCutoff;
@@ -241,7 +328,7 @@
     const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
 
-    const todayItems = history.filter((h) => {
+    const todayItems = combinedHistory.filter((h) => {
       if (!h.created_at) return false;
       const d = new Date(h.created_at);
       return !isNaN(d.getTime()) && d >= today && d < tomorrow && !isVoided(h);
@@ -252,7 +339,10 @@
       0,
     );
     const profit = todayItems.reduce((s, h) => s + Number(h.admin_fee || 0), 0);
-    return { count, volume, profit };
+    const ppobProfit = todayItems
+      .filter((h) => h.type === "ppob_profit")
+      .reduce((s, h) => s + Number(h.admin_fee || 0), 0);
+    return { count, volume, profit, ppobProfit };
   });
 
   // Search & Type filter
@@ -332,12 +422,22 @@
     loadingData = true;
     try {
       const queryParam: any = { all: "true" };
-      if (branch.activeBranchId && branch.activeBranchId !== "all") {
-        queryParam.branchId = branch.activeBranchId;
+      const activeBr = branch.activeBranchId || "all";
+      if (activeBr !== "all") {
+        queryParam.branchId = activeBr;
       }
-      const [accRes, exRes] = await Promise.all([
+      const token = getStoredToken();
+      const authHeaders: Record<string, string> = {};
+      if (token) authHeaders["authorization"] = `Bearer ${token}`;
+
+      const [accRes, exRes, ppobRes] = await Promise.all([
         (api.api.v1.accounts as any).get({ query: queryParam }),
         api.api.v1.exchanges.get(),
+        fetch(`${API_URL}/api/v1/exchanges/ppob-profit?branchId=${encodeURIComponent(activeBr)}`, {
+          headers: authHeaders,
+        })
+          .then((r) => r.json())
+          .catch(() => null),
       ]);
       if (accRes.data?.success && Array.isArray(accRes.data.data)) {
         accounts = accRes.data.data;
@@ -354,6 +454,9 @@
       }
       if (exRes.data?.success && exRes.data.data) {
         history = exRes.data.data;
+      }
+      if (ppobRes?.success && Array.isArray(ppobRes.data)) {
+        ppobHistory = ppobRes.data;
       }
     } catch (e) {
       console.error("Gagal muat data exchange:", e);
@@ -397,6 +500,74 @@
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
+
+    // Branch: Profit-Only PPOB / Tagihan (e.g., Bayar Listrik PLN, PDAM, BPJS)
+    if (type === "ppob_profit") {
+      const profit = effectivePpobProfit;
+      if (!profit || profit <= 0) {
+        alertError(
+          "Untung Belum Valid",
+          ppobInputMode === "calculator"
+            ? "Pastikan Harga Jual lebih besar dari Nominal Tagihan agar untung > Rp 0."
+            : "Masukkan nominal untung PPOB / tagihan di atas Rp 0."
+        );
+        return;
+      }
+
+      isSubmitting = true;
+      try {
+        const token = getStoredToken();
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (token) headers["authorization"] = `Bearer ${token}`;
+
+        const res = await fetch(`${API_URL}/api/v1/exchanges/ppob-profit`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            serviceName: ppobServiceName.trim() || "Bayar Tagihan Listrik PLN",
+            profitAmount: profit,
+            billAmount:
+              ppobInputMode === "calculator" && ppobBillAmount && ppobBillAmount > 0
+                ? Math.round(Number(ppobBillAmount))
+                : undefined,
+            sellingPrice:
+              ppobInputMode === "calculator" && ppobSellingPrice && ppobSellingPrice > 0
+                ? Math.round(Number(ppobSellingPrice))
+                : undefined,
+            accountId: ppobAccountId > 0 ? ppobAccountId : null,
+            branchId: branch.activeBranchId || "all",
+            customerName: customerName.trim() || undefined,
+            note: note.trim() || undefined,
+            clientTxId: `manual-ppob-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          }),
+        });
+        const json = await res.json();
+        if (json?.success) {
+          alertSuccess(
+            "Untung Tagihan Tercatat!",
+            `${ppobServiceName} • Laba +${formatRp(profit)} (${
+              selectedPpobAccount
+                ? `Masuk ke ${selectedPpobAccount.account_name}`
+                : "Catat Laba Saja — Saldo rekening tidak diubah, Selisih Rp 0"
+            }).`
+          );
+          ppobBillAmount = null;
+          ppobSellingPrice = null;
+          customerName = "";
+          note = "";
+          ui.notifyDataChanged();
+          await loadData();
+        } else {
+          alertError("Gagal Mencatat", json?.error?.message || "Terjadi kesalahan saat menyimpan laba PPOB.");
+        }
+      } catch (err: any) {
+        alertError("Terjadi Kesalahan", err.message);
+      } finally {
+        isSubmitting = false;
+      }
+      return;
+    }
+
     if (!principalAmount || principalAmount <= 0) {
       alertError(
         "Nominal Tidak Valid",
@@ -536,6 +707,58 @@
       createdAt: ex.created_at,
     };
     showReceiptModal = true;
+  }
+
+  async function handleVoidPpob(item: any) {
+    const { isConfirmed } = await Swal.fire({
+      title: "Hapus / VOID Catatan Laba PPOB?",
+      html: `
+        <div style="text-align: left; font-size: 0.88rem; line-height: 1.5;">
+          <p style="margin-bottom: 0.5rem;">Catatan laba tagihan berikut akan dibatalkan:</p>
+          <div style="background: rgba(245,158,11,0.12); padding: 0.75rem 1rem; border-radius: 10px; border-left: 4px solid #f59e0b; margin-bottom: 0.75rem;">
+            <div><strong>${item.note}</strong></div>
+            <div class="font-mono" style="color: #10b981; font-weight: 800; margin-top: 0.25rem;">+${formatRp(item.admin_fee)}</div>
+          </div>
+          <p style="color: #ef4444; font-size: 0.78rem; margin: 0;">
+            Catatan laba akan dihapus dari laporan${item.account_id ? " dan saldo rekening terkait dikembalikan otomatis (Selisih Rp 0)." : " (Selisih Rp 0)."}
+          </p>
+        </div>
+      `,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#dc2626",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Ya, Batalkan (VOID)",
+      cancelButtonText: "Kembali",
+      reverseButtons: true,
+      background: "var(--modal-bg, #221a1a)",
+      color: "var(--text-main, #fdf6f2)",
+    });
+    if (!isConfirmed) return;
+
+    try {
+      loadingData = true;
+      const token = getStoredToken();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["authorization"] = `Bearer ${token}`;
+      const res = await fetch(`${API_URL}/api/v1/exchanges/ppob-profit/${item.id}/void`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ reason: "VOID dari halaman Tukar Saldo" }),
+      });
+      const json = await res.json();
+      if (json?.success) {
+        alertSuccess("Berhasil Dibatalkan", json.message || "Catatan untung PPOB dihapus.");
+        ui.notifyDataChanged();
+        await loadData();
+      } else {
+        alertError("Gagal VOID", json?.error?.message || "Tidak dapat membatalkan catatan PPOB.");
+      }
+    } catch (err: any) {
+      alertError("Koneksi Gagal", err.message);
+    } finally {
+      loadingData = false;
+    }
   }
 
   async function handleVoidTransaction(ex: any) {
@@ -757,8 +980,261 @@
                 </div>
               {/if}
             </button>
+
+            <!-- Tab 3: Untung Tagihan / PPOB (Catat Laba Saja) -->
+            <button
+              type="button"
+              class="type-tab-btn ppob-tab-btn"
+              class:is-active={type === "ppob_profit"}
+              onclick={() => {
+                type = "ppob_profit";
+              }}
+            >
+              <div class="tab-icon-frame ppob-icon-frame">
+                <Zap size={18} />
+              </div>
+              <div class="tab-text-group">
+                <strong class="tab-main-text">Untung Tagihan / PPOB</strong>
+                <span class="tab-sub-text">Listrik PLN • Catat Laba Saja</span>
+              </div>
+              {#if type === "ppob_profit"}
+                <div class="tab-selected-pill">
+                  <Check size={12} strokeWidth={3} />
+                </div>
+              {/if}
+            </button>
           </div>
         </div>
+
+        {#if type === "ppob_profit"}
+          <!-- ============================================== -->
+          <!-- FORM KHUSUS: UNTUNG TAGIHAN / PPOB (LABA SAJA) -->
+          <!-- ============================================== -->
+          <div class="ppob-info-banner">
+            <ShieldCheck size={16} />
+            <div>
+              <strong>Mode Catat Laba Saja (Anti-Selisih):</strong> Cocok untuk bayar listrik PLN, PDAM, BPJS, atau pulsa yang saldonya keluar-masuk di aplikasi luar. Rekening toko tidak perlu diubah agar audit tetap <strong>Selisih Rp 0</strong>.
+            </div>
+          </div>
+
+          <!-- Layanan PPOB -->
+          <div class="form-group">
+            <label class="form-label">Jenis Tagihan / Layanan</label>
+            <div class="fee-preset-row">
+              {#each ppobServicePresets as svc}
+                <button
+                  type="button"
+                  class="fee-preset-btn"
+                  class:is-active={ppobServiceName === svc}
+                  onclick={() => (ppobServiceName = svc)}
+                >
+                  {svc}
+                </button>
+              {/each}
+            </div>
+            <input
+              type="text"
+              bind:value={ppobServiceName}
+              class="input input-sm"
+              placeholder="Contoh: Bayar Tagihan Listrik PLN"
+              style="margin-top: 0.45rem;"
+            />
+          </div>
+
+          <!-- Mode Input: Rate Cepat vs Kalkulator Pembulatan -->
+          <div class="form-group">
+            <div class="label-with-hint">
+              <label class="form-label">Cara Hitung Keuntungan</label>
+              <span class="text-xs text-success font-mono font-bold">
+                Laba: +{formatRp(effectivePpobProfit)}
+              </span>
+            </div>
+
+            <div class="ppob-mode-switch">
+              <button
+                type="button"
+                class="ppob-mode-btn"
+                class:is-active={ppobInputMode === "rate"}
+                onclick={() => (ppobInputMode = "rate")}
+              >
+                <Zap size={13} /> Rate Untung Cepat (2rb - 3rb)
+              </button>
+              <button
+                type="button"
+                class="ppob-mode-btn"
+                class:is-active={ppobInputMode === "calculator"}
+                onclick={() => (ppobInputMode = "calculator")}
+              >
+                <Calculator size={13} /> Hitung dari Pembulatan Tagihan
+              </button>
+            </div>
+
+            {#if ppobInputMode === "rate"}
+              <div class="fee-preset-row" style="margin-top: 0.55rem;">
+                {#each ppobRatePresets as rp}
+                  <button
+                    type="button"
+                    class="fee-preset-btn font-mono"
+                    class:is-active={ppobProfitAmount === rp.val}
+                    onclick={() => (ppobProfitAmount = rp.val)}
+                  >
+                    {rp.label}
+                  </button>
+                {/each}
+              </div>
+
+              <div class="input-with-currency" style="margin-top: 0.5rem;">
+                <span class="currency-prefix font-mono">Rp</span>
+                <input
+                  type="number"
+                  bind:value={ppobProfitAmount}
+                  class="input input-lg font-mono amount-input"
+                  min="100"
+                  step="500"
+                  placeholder="2000"
+                />
+              </div>
+            {:else}
+              <div class="ppob-calc-box">
+                <div class="customer-row-grid">
+                  <div style="flex: 1;">
+                    <label class="form-label" style="font-size: 0.74rem;">Nominal Tagihan / Modal Aplikasi</label>
+                    <div class="input-with-currency">
+                      <span class="currency-prefix font-mono" style="font-size: 0.78rem;">Rp</span>
+                      <input
+                        type="number"
+                        bind:value={ppobBillAmount}
+                        class="input input-sm font-mono"
+                        min="0"
+                        step="1"
+                        placeholder="Contoh: 48771"
+                      />
+                    </div>
+                  </div>
+                  <div style="flex: 1;">
+                    <label class="form-label" style="font-size: 0.74rem;">Harga Jual ke Pelanggan (Digenapkan)</label>
+                    <div class="input-with-currency">
+                      <span class="currency-prefix font-mono" style="font-size: 0.78rem;">Rp</span>
+                      <input
+                        type="number"
+                        bind:value={ppobSellingPrice}
+                        class="input input-sm font-mono"
+                        min="0"
+                        step="500"
+                        placeholder="Contoh: 50000 atau 51000"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {#if ppobRoundingSuggestions.length > 0}
+                  <div class="section-sub-label" style="margin-top: 0.65rem;">
+                    Saran Pembulatan Cerdas (1-Klik pilih harga jual):
+                  </div>
+                  <div class="ppob-rounding-grid">
+                    {#each ppobRoundingSuggestions as sug}
+                      <button
+                        type="button"
+                        class="ppob-round-pill font-mono"
+                        class:is-active={Number(ppobSellingPrice) === sug.sellingPrice}
+                        onclick={() => (ppobSellingPrice = sug.sellingPrice)}
+                      >
+                        <span class="round-sell">Jual {formatRp(sug.sellingPrice)}</span>
+                        <span class="round-profit">Untung +{formatRp(sug.profit)}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          <!-- Optional: Masuk ke Rekening atau Laba Saja -->
+          <div class="form-group">
+            <label class="form-label">Pengaruh ke Saldo Rekening (Opsional)</label>
+            <select bind:value={ppobAccountId} class="select">
+              <option value={0}>Catat Laba Saja — Tidak Ubah Saldo Rekening (Disarankan • Anti-Selisih)</option>
+              {#each activeAccounts as acc}
+                <option value={acc.id}>Tambahkan Untungnya Saja (+{formatRp(effectivePpobProfit)}) ke {acc.account_name} (Saldo: {formatRp(acc.balance)})</option>
+              {/each}
+            </select>
+          </div>
+
+          <!-- Pelanggan & Catatan Opsional -->
+          <div class="form-group customer-details-box">
+            <div class="customer-row-grid">
+              <div style="flex: 1;">
+                <label class="form-label" style="font-size: 0.75rem;">Nama Pelanggan / ID Pel (Opsional)</label>
+                <div class="input-icon-wrap">
+                  <span class="input-icon"><User size={14} /></span>
+                  <input
+                    type="text"
+                    bind:value={customerName}
+                    class="input input-sm input-with-icon"
+                    placeholder="Contoh: DAHLIA"
+                  />
+                </div>
+              </div>
+              <div style="flex: 1;">
+                <label class="form-label" style="font-size: 0.75rem;">Catatan Tambahan (Opsional)</label>
+                <input
+                  type="text"
+                  bind:value={note}
+                  class="input input-sm"
+                  placeholder="Contoh: ID 126120198411 / PLN Bulanan"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Ringkasan Live PPOB -->
+          <div class="live-summary-box">
+            <div class="summary-account-selected-row">
+              <span class="text-xs text-muted">Ringkasan Pencatatan Laba PPOB:</span>
+              <span class="badge badge-success font-mono" style="display: inline-flex; align-items: center; gap: 0.25rem;">
+                <ShieldCheck size={12} /> SELISIH Rp 0
+              </span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-row">
+              <span class="text-muted">Layanan:</span>
+              <strong>{ppobServiceName || "Tagihan PPOB"}</strong>
+            </div>
+            {#if ppobInputMode === "calculator" && ppobBillAmount && ppobSellingPrice}
+              <div class="summary-row">
+                <span class="text-muted">Tagihan → Harga Jual:</span>
+                <span class="font-mono">{formatRp(ppobBillAmount)} → {formatRp(ppobSellingPrice)}</span>
+              </div>
+            {/if}
+            <div class="summary-row">
+              <span class="text-muted">Saldo Rekening:</span>
+              <span class="font-mono text-xs">
+                {#if selectedPpobAccount}
+                  {selectedPpobAccount.account_name}: +{formatRp(effectivePpobProfit)}
+                {:else}
+                  Tidak diubah (Laba masuk Laporan & Laba Bersih)
+                {/if}
+              </span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-row summary-total-row">
+              <span class="total-label-lead">Laba Bersih Dicatat:</span>
+              <span class="font-mono total-amount-val text-success">+{formatRp(effectivePpobProfit)}</span>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            class="btn btn-primary btn-lg submit-exchange-btn"
+            disabled={isSubmitting || effectivePpobProfit <= 0}
+          >
+            {#if isSubmitting}
+              <RefreshCw size={18} class="spinning" /> Menyimpan Laba...
+            {:else}
+              <Zap size={18} /> Simpan Untung Tagihan (+{formatRp(effectivePpobProfit)})
+            {/if}
+          </button>
+        {:else}
 
         <!-- 2. PILIH REKENING TRANSAKSI (TABLET FRIENDLY CARD) -->
         <div class="form-group">
@@ -1147,6 +1623,7 @@
             )})
           {/if}
         </button>
+        {/if}
       </form>
     </div>
 
@@ -1223,6 +1700,15 @@
               style="display: inline-flex; align-items: center; gap: 0.3rem;"
             >
               Tarik <ArrowRight size={11} />
+            </button>
+            <button
+              type="button"
+              class="filter-pill-btn"
+              class:is-active={filterType === "ppob_profit"}
+              onclick={() => { filterType = "ppob_profit"; currentPage = 1; }}
+              style="display: inline-flex; align-items: center; gap: 0.3rem;"
+            >
+              <Zap size={11} /> PPOB
             </button>
           </div>
 
@@ -1318,9 +1804,11 @@
 
                     <!-- Tipe & Akun Terlibat -->
                     <td>
-                      <span class="badge {isVoid ? 'badge-muted' : (ex.type === 'cash_to_digital' ? 'badge-primary' : 'badge-warning')}" style="font-size: 0.68rem; margin-bottom: 0.2rem; display: inline-flex; align-items: center; gap: 0.25rem;">
+                      <span class="badge {isVoid ? 'badge-muted' : (ex.type === 'cash_to_digital' ? 'badge-primary' : ex.type === 'ppob_profit' ? 'badge-ppob' : 'badge-warning')}" style="font-size: 0.68rem; margin-bottom: 0.2rem; display: inline-flex; align-items: center; gap: 0.25rem;">
                         {#if ex.type === 'cash_to_digital'}
                           Setor <ArrowRight size={10} /> Digital
+                        {:else if ex.type === 'ppob_profit'}
+                          <Zap size={10} /> Untung PPOB
                         {:else}
                           Tarik <ArrowRight size={10} /> Tunai
                         {/if}
@@ -1338,8 +1826,8 @@
                     </td>
 
                     <!-- Pokok -->
-                    <td class="text-right font-mono" class:text-line-through={isVoid} class:text-muted={isVoid} style="font-size: 0.85rem;">
-                      {formatRp(ex.principal_amount)}
+                    <td class="text-right font-mono" class:text-line-through={isVoid} class:text-muted={isVoid || ex.type === 'ppob_profit'} style="font-size: 0.85rem;">
+                      {ex.type === 'ppob_profit' ? 'Laba Saja' : formatRp(ex.principal_amount)}
                     </td>
 
                     <!-- Admin Fee -->
@@ -1350,21 +1838,23 @@
                     <!-- Action: Re-print Receipt & Void Button -->
                     <td class="text-center">
                       <div style="display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem;">
-                        <button 
-                          type="button" 
-                          class="btn btn-outline btn-sm action-receipt-btn" 
-                          title="Cetak Bukti / Bagikan Struk"
-                          onclick={() => openReceiptForHistory(ex)}
-                        >
-                          <Printer size={13} />
-                        </button>
+                        {#if ex.type !== 'ppob_profit'}
+                          <button 
+                            type="button" 
+                            class="btn btn-outline btn-sm action-receipt-btn" 
+                            title="Cetak Bukti / Bagikan Struk"
+                            onclick={() => openReceiptForHistory(ex)}
+                          >
+                            <Printer size={13} />
+                          </button>
+                        {/if}
 
                         {#if !isVoid}
                           <button 
                             type="button" 
                             class="btn btn-danger-outline btn-sm action-void-btn" 
                             title="Batalkan Transaksi (VOID) & Kembalikan Saldo"
-                            onclick={() => handleVoidTransaction(ex)}
+                            onclick={() => ex.type === 'ppob_profit' ? handleVoidPpob(ex) : handleVoidTransaction(ex)}
                           >
                             <Ban size={12} />
                             <span>Void</span>
@@ -1667,11 +2157,11 @@
   /* --- 1. TABS --- */
   .exchange-type-selector {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.75rem;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.65rem;
   }
 
-  @media (max-width: 580px) {
+  @media (max-width: 780px) {
     .exchange-type-selector {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -2484,6 +2974,127 @@
   .receipt-actions-bar {
     display: flex;
     gap: 0.75rem;
+  }
+
+  .ppob-icon-frame {
+    background: rgba(245, 158, 11, 0.14);
+    color: #f59e0b;
+  }
+
+  .ppob-tab-btn.is-active {
+    border-color: #f59e0b;
+  }
+
+  .ppob-info-banner {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 12px;
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.28);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    line-height: 1.45;
+  }
+
+  .ppob-info-banner :global(svg) {
+    color: var(--success);
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+
+  .ppob-mode-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  @media (max-width: 540px) {
+    .ppob-mode-switch {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .ppob-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.55rem 0.75rem;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-muted);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .ppob-mode-btn.is-active {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: #f59e0b;
+    color: var(--text-main);
+  }
+
+  .ppob-calc-box {
+    margin-top: 0.55rem;
+    padding: 0.85rem;
+    border-radius: 12px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .ppob-rounding-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-top: 0.35rem;
+  }
+
+  @media (max-width: 540px) {
+    .ppob-rounding-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .ppob-round-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.12rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.15s ease;
+  }
+
+  .ppob-round-pill:hover,
+  .ppob-round-pill.is-active {
+    border-color: #10b981;
+    background: rgba(16, 185, 129, 0.12);
+  }
+
+  .round-sell {
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .round-profit {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--success);
+  }
+
+  .badge-ppob {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+    border: 1px solid rgba(245, 158, 11, 0.35);
   }
 
   /* PRINT MEDIA FOR THERMAL RECEIPT */

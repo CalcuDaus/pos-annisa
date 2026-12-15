@@ -26,6 +26,7 @@ export type AiActionType =
   | "expense"
   | "cash_in_income"
   | "cash_in_capital"
+  | "record_ppob_profit"
   | "adjust_balance"
   | "sync_ledger"
   | "void_exchange"
@@ -96,6 +97,10 @@ export interface RawAiAction {
   recordId?: number | null;
   referenceNo?: string | null;
   reason?: string | null;
+  // PPOB / Tagihan profit-only fields
+  serviceName?: string | null;
+  billAmount?: number | null;
+  sellingPrice?: number | null;
   // Expense / notes / metadata
   category?: string | null;
   note?: string | null;
@@ -160,7 +165,7 @@ export interface ActionPlanItem {
   result?: {
     referenceNo?: string;
     recordId?: number;
-    recordType?: "exchange" | "expense" | "transfer" | "cash_in" | "adjustment" | "other";
+    recordType?: "exchange" | "expense" | "transfer" | "cash_in" | "adjustment" | "ppob" | "other";
     message?: string;
     error?: string;
     committedAt?: string;

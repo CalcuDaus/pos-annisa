@@ -843,6 +843,53 @@ export function parseBuiltinMultiActions(
       continue;
     }
 
+    // 2B. PPOB / Tagihan profit-only: "untung bayar listrik 2rb", "bayar pln 48771 jual 50rb", "listrik untung 3rb", "pdam untung 2rb"
+    const isPpobTagihan =
+      /\b(?:tagihan\s+listrik|bayar\s+listrik|bayar\s+pln|pln\s+bulanan|token\s+listrik|token\s+pln|pdam|bpjs|ppob|(?:untung|laba|fee|admin|cuan)\s+(?:bayar\s+)?(?:listrik|pln|pdam|bpjs|pulsa|token|tagihan)|(?:listrik|pln|pdam|bpjs|pulsa|token|tagihan)\s+(?:untung|laba|fee|admin|cuan|rate))\b/i.test(
+        lower
+      ) && !/\b(?:pengeluaran|beban|operasional)\b/i.test(lower);
+
+    if (isPpobTagihan && segTokens.length > 0) {
+      let serviceName = "Bayar Tagihan / PPOB";
+      if (/\btoken\b/i.test(lower)) serviceName = "Token Listrik PLN";
+      else if (/\blistrik\b|\bpln\b/i.test(lower)) serviceName = "Bayar Tagihan Listrik PLN";
+      else if (/\bpdam\b/i.test(lower)) serviceName = "Bayar Tagihan PDAM";
+      else if (/\bbpjs\b/i.test(lower)) serviceName = "Bayar Tagihan BPJS";
+      else if (/\bpulsa\b|\bkuota\b/i.test(lower)) serviceName = "Pulsa / Paket Data";
+
+      let profitVal = 0;
+      let billVal: number | null = null;
+      let sellVal: number | null = null;
+
+      const feeTok = segTokens.find((t) => t.role === "fee");
+      if (feeTok) {
+        profitVal = feeTok.value;
+        const otherTok = segTokens.find((t) => t !== feeTok);
+        if (otherTok) billVal = otherTok.value;
+      } else if (segTokens.length >= 2 && /\b(?:jual|bayar|digenapkan|bulat)\b/i.test(lower)) {
+        const sorted = [...segTokens].sort((a, b) => a.value - b.value);
+        billVal = sorted[0].value;
+        sellVal = sorted[sorted.length - 1].value;
+        profitVal = Math.max(0, sellVal - billVal);
+      } else {
+        profitVal = segTokens[segTokens.length - 1].value;
+      }
+
+      if (profitVal > 0) {
+        actions.push({
+          type: "record_ppob_profit",
+          serviceName,
+          amount: profitVal,
+          billAmount: billVal,
+          sellingPrice: sellVal,
+          customerName: extractCustomerName(normalizedSeg),
+          accountId: null,
+          note: seg,
+        });
+        continue;
+      }
+    }
+
     // 3. Standard built-in financial transactions (with typo normalization & shorthand support!)
     const parsed = parseIndonesianPosIntent(normalizedSeg, accounts, branches, null);
     if (
