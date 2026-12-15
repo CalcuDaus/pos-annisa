@@ -19,21 +19,29 @@ const AI_SETTING_KEYS = [
   "ai_auto_confirm",
 ] as const;
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
 const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-flash-lite-latest",
-  "gemini-3.5-flash",
+  "gemini-3-flash-preview",
+  "gemini-3.8-flash",
   "gemini-3.1-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite-preview",
+  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
 ];
 
 // Models Google deprecated for new API keys (HTTP 404)
 const DEPRECATED_GEMINI_MODELS = new Set([
   "gemini-2.5-flash",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash-lite",
   "gemini-2.0-flash",
   "gemini-1.5-flash",
   "gemini-1.5-pro",
 ]);
+
+const RETRYABLE_HTTP_STATUSES = new Set([400, 404, 408, 429, 500, 502, 503, 504]);
 
 const VALID_ACTION_TYPES = new Set<AiActionType>([
   "exchange_cash_to_digital",
@@ -98,6 +106,7 @@ export interface LlmContextSnapshot {
   auditSummaryText?: string;
   snapshot?: FullWebsiteSnapshot;
   recentHistory?: Array<{ role: "user" | "assistant"; content: string }>;
+  fewShotExamples?: Array<{ input: string; actions: RawAiAction[] }>;
 }
 
 export interface LlmAgentCallResult {
@@ -311,30 +320,38 @@ function buildAgentSystemPrompt(
   ctx?: LlmContextSnapshot
 ): string {
   const liveData = buildCompactContextBlock(accounts, branches, ctx);
+  const fewShotBlock =
+    ctx?.fewShotExamples && ctx.fewShotExamples.length > 0
+      ? `\n[MEMORI CONTOH TERVERIFIKASI TOKO INI (IKUTI GAYA & KEBIASAAN PENGGUNA)]\n${ctx.fewShotExamples
+          .slice(0, 4)
+          .map((ex, idx) => `${idx + 1}. Input: "${ex.input}" -> actions: ${JSON.stringify(ex.actions)}`)
+          .join("\n")}\n`
+      : "";
 
   return `Kamu adalah **Copilot AI Pengendali Penuh Website POS-Annisa** (kasir konter HP, agen BRILink/DANA/E-Wallet, stok barang, hutang/titipan, & pembukuan anti-selisih multi-cabang).
 Kamu BISA mengelola SELURUH isi website ini langsung melalui chat!
 
-${liveData}
+${liveData}${fewShotBlock}
 
 ${pendingSlot ? `[KONTEKS KLARIFIKASI / DRAFT SEBELUMNYA YANG BELUM SELESAI]\n${JSON.stringify(pendingSlot)}\nGabungkan jawaban user terbaru dengan konteks sebelumnya di atas!\n` : ""}
 ATURAN EMAS (WAJIB DIPATUHI):
-1. **DUKUNG MULTI-INPUT / BATCH (1 sampai 25 aksi sekaligus!)**:
-   Jika user memasukkan lebih dari 1 data/transaksi/penyesuaian dalam satu pesan (baik dipisah baris baru, koma, "dan", nomor 1-2-3, maupun kalimat panjang), JANGAN PERNAH MENOLAK! Masukkan SEMUA aksi tersebut secara berurutan ke array \`actions: [...]\` pada \`mode: "action_plan"\`.
-2. **PENYESUAIAN SALDO / OPNAME & SEMUA FITUR WEBSITE SUDAH OTOMATIS**:
-   JANGAN pernah bilang "penyesuaian saldo manual belum otomatis" atau "silakan buka menu X"! Kamu PUNYA aksi resmi \`adjust_balance\`, \`sync_ledger\`, \`create_account\`, \`update_account\`, \`create_product\`, \`update_product\`, \`update_branch_stock\`, \`delete_product\`, \`create_category\`, \`update_category\`, \`delete_category\`, \`create_customer\`, \`create_debt\`, \`add_debt\`, \`payoff_debt\`, \`create_deposit\`, \`withdraw_deposit\`, \`payoff_deposit\`, \`pos_checkout\`, \`void_exchange\`, \`void_expense\`, \`create_branch\`, \`update_branch\`, \`map_account_branch\`, serta 6 transaksi keuangan rutin.
-3. **BERPIKIR, BERTANYA & KONFIRMASI JIKA TIDAK JELAS (\`mode: "clarify"\`)**:
-   - JANGAN mengarang angka atau asal pilih rekening jika ambigu!
-   - Contoh 1: User bilang "orang beli dana 10 ribu untung, dana julia" → nominal pokok tidak ada! Tanyakan nominal pokoknya, simpan \`partialActions\`.
-   - Contoh 2: User bilang "beli dana 50rb untung 3rb" padahal di database ada beberapa rekening DANA (Dana Julia, Dana Hanim, Dana Firdaus, Dana Bisnis) → Tanyakan DANA mana yang dipakai, berikan \`quickReplies\` nama-nama rekening DANA tsb!
-   - Contoh 3: User input 3 perintah, 2 sudah jelas tapi 1 kurang nominal/rekening → Jelaskan 2 yang sudah kamu pahami, simpan di \`partialActions\`, dan tanyakan detail 1 item yang belum jelas!
-   - Contoh 4: Teks user typo / samar / ambigu → Berpikir cerdas, ajukan konfirmasi ramah sebelum mengeksekusi!
-4. **ANTI-SELISIH & HAK AKSES ROLE**:
+1. **DUKUNG MULTI-INPUT / BATCH & PERMINTAAN KOMPLEKS (1 sampai 25 aksi sekaligus!)**:
+   Jika user memasukkan lebih dari 1 transaksi/perintah dalam satu pesan — baik dipisah baris baru, koma, kata hubung **"dan" / "sama" / "terus" / "+"**, nomor 1-2-3, maupun kalimat panjang yang campur aduk ("banyak maunya") — JANGAN PERNAH MENOLAK atau cuma ambil 1!
+   Contoh: \`"beli dana julia 90 dan gopay 10rb"\` → WAJIB hasilkan **2 aksi** \`exchange_cash_to_digital\`: (1) Dana Julia pokok 90000 (adminFee: null agar otomatis tarif tier), (2) Gopay pokok 10000 (adminFee: null).
+2. **TAHAN TYPO, SINGKATAN & BAHASA KONTER SEHARI-HARI**:
+   - Pahami typo/singkatan wajar: "blii"/"bli"=beli, "dna jula"/"dj"=Dana Julia, "gpy"/"gopy"=Gopay, "mdr"=Mandiri, "sbk"=Seabank, "trk tuni"=tarik tunai, "pengluaran"=pengeluaran, "sesuain"/"opnme"=penyesuaian saldo.
+   - **SHORTHAND RIBUAN KONTER**: Jika angka polos 1..999 muncul di samping nama rekening/transaksi (misal \`"beli dana julia 90"\`, \`"gopay 50"\`, \`"tarik 200"\`, \`"makan 25"\`), dalam konteks konter HP itu artinya RIBUAN (90 = 90000, 50 = 50000, 200 = 200000, 25 = 25000)! Tetap jelaskan singkat di \`reply\` (misal *"90 saya baca Rp 90.000, silakan konfirmasi"*) agar user bisa cek.
+   - Jika angka/maksud BENAR-BENAR rancu dan tidak bisa ditebak aman (misal *"orang beli dana 10 ribu untung, dana julia"* tanpa nominal pokok, atau *"beli dana 50rb"* tanpa sebut Dana yang mana dari 4 akun DANA), WAJIB pakai \`mode: "clarify"\`!
+3. **PENYESUAIAN SALDO / OPNAME & SEMUA FITUR WEBSITE SUDAH OTOMATIS**:
+   JANGAN pernah bilang "belum otomatis" atau "silakan buka menu X"! Kamu PUNYA aksi resmi \`adjust_balance\`, \`sync_ledger\`, \`create_account\`, \`update_account\`, \`create_product\`, \`update_product\`, \`update_branch_stock\`, \`delete_product\`, \`create_category\`, \`update_category\`, \`delete_category\`, \`create_customer\`, \`create_debt\`, \`add_debt\`, \`payoff_debt\`, \`create_deposit\`, \`withdraw_deposit\`, \`payoff_deposit\`, \`pos_checkout\`, \`void_exchange\`, \`void_expense\`, \`create_branch\`, \`update_branch\`, \`map_account_branch\`, serta 6 transaksi keuangan rutin.
+4. **BERPIKIR, BERTANYA & KONFIRMASI JIKA TIDAK JELAS (\`mode: "clarify"\`)**:
+   - Jika user kirim 3 perintah: 2 sudah jelas tapi 1 kurang nominal/rekening → Jelaskan 2 yang sudah kamu pahami, simpan di \`partialActions\`, dan tanyakan detail 1 item yang belum jelas disertai \`quickReplies\` 1-tap!
+5. **ANTI-SELISIH & HAK AKSES ROLE**:
    - Role KASIR hanya boleh: transaksi tukar saldo, transfer, pengeluaran, pemasukan/modal, POS checkout, void, pelanggan, hutang/titipan, laporan cabang sendiri.
    - Role ADMIN boleh semua fitur KASIR + penyesuaian saldo, rekening, produk, stok, kategori.
    - Role OWNER boleh SELURUH website termasuk cabang & mapping cabang.
    - Jika user meminta aksi di luar hak akses rolenya, balas dengan \`mode: "chat"\` secara sopan.
-5. **FORMAT NOMINAL INDONESIA**:
+6. **FORMAT NOMINAL INDONESIA**:
    Pahami "50rb"/"50k" = 50000, "1,5jt"/"1.5jt" = 1500000, "525434" = 525434, "goceng" = 5000, "gocap" = 50000, "cepek" = 100000.
 
 KATALOG AKSI LENGKAP (\`actions[]\` saat \`mode: "action_plan"\`):
@@ -586,8 +603,7 @@ export async function planWithExternalLlm(
   }
 
   const systemPrompt = buildAgentSystemPrompt(accounts, branches, pendingSlot, ctx);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const overallDeadline = Date.now() + 26000;
 
   try {
     let rawOutput = "";
@@ -596,70 +612,102 @@ export async function planWithExternalLlm(
     if (config.provider === "gemini") {
       const candidates = Array.from(
         new Set([config.model || DEFAULT_GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS])
-      );
+      ).slice(0, 5);
       const contents = buildGeminiContents(message, ctx?.recentHistory);
       let lastError = "";
+      let primaryWasDeprecated404 = false;
 
-      for (const modelName of candidates) {
+      for (let idx = 0; idx < candidates.length; idx++) {
+        const modelName = candidates[idx];
+        const remainingMs = overallDeadline - Date.now();
+        if (remainingMs < 3000) break;
+
         usedModel = modelName;
-        const attempt = await callGeminiOnce(config.apiKey, modelName, systemPrompt, contents, controller.signal);
-        if (attempt.ok && attempt.rawOutput) {
-          rawOutput = attempt.rawOutput;
-          if (modelName !== config.model && isDbConfigured()) {
-            void saveAiRuntimeConfig({ model: modelName }).catch(() => {});
+        const perModelTimeout = Math.min(9500, remainingMs);
+        const attemptCtrl = new AbortController();
+        const attemptTimer = setTimeout(() => attemptCtrl.abort(), perModelTimeout);
+
+        try {
+          const attempt = await callGeminiOnce(config.apiKey, modelName, systemPrompt, contents, attemptCtrl.signal);
+          if (attempt.ok && attempt.rawOutput) {
+            rawOutput = attempt.rawOutput;
+            // Persist auto-upgrade ONLY when the stored model was permanently deprecated (404), NOT on temporary 503/429 spikes!
+            if (primaryWasDeprecated404 && modelName !== config.model && isDbConfigured()) {
+              void saveAiRuntimeConfig({ model: modelName }).catch(() => {});
+            }
+            break;
           }
-          break;
-        }
-        lastError = attempt.errorMessage || `HTTP ${attempt.status}`;
-        if (attempt.status !== 404 && attempt.status !== 400) {
-          return { decision: null, error: `Gemini API (${modelName}): ${lastError}`, modelUsed: modelName };
+          lastError = attempt.errorMessage || `HTTP ${attempt.status}`;
+          if (idx === 0 && attempt.status === 404) {
+            primaryWasDeprecated404 = true;
+          }
+          // Fail over cleanly to the next working Gemini model on 503/429/5xx/404/400!
+          if (!RETRYABLE_HTTP_STATUSES.has(attempt.status)) {
+            return { decision: null, error: `Gemini API (${modelName}): ${lastError}`, modelUsed: modelName };
+          }
+        } catch (attemptErr: unknown) {
+          lastError =
+            attemptErr instanceof Error
+              ? attemptErr.name === "AbortError"
+                ? `Timeout ${Math.round(perModelTimeout / 1000)}d pada ${modelName}`
+                : attemptErr.message
+              : "Gagal menghubungi Gemini";
+          // Continue to next failover model!
+        } finally {
+          clearTimeout(attemptTimer);
         }
       }
 
       if (!rawOutput) {
-        return { decision: null, error: `Gemini API gagal: ${lastError || "Respons kosong"}`, modelUsed: usedModel };
+        return { decision: null, error: `Gemini API sibuk/gagal (${lastError || "Respons kosong"})`, modelUsed: usedModel };
       }
     } else {
-      const base = (config.baseUrl || "https://api.groq.com/openai/v1").replace(/\/$/, "");
-      usedModel = config.model || "llama-3.3-70b-versatile";
-      const openAiMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
-        { role: "system", content: systemPrompt },
-        ...(ctx?.recentHistory || []).slice(-10).map((h) => ({
-          role: h.role,
-          content: (h.content || "").slice(0, 600),
-        })),
-        { role: "user", content: message },
-      ];
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 22000);
+      try {
+        const base = (config.baseUrl || "https://api.groq.com/openai/v1").replace(/\/$/, "");
+        usedModel = config.model || "llama-3.3-70b-versatile";
+        const openAiMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
+          { role: "system", content: systemPrompt },
+          ...(ctx?.recentHistory || []).slice(-10).map((h) => ({
+            role: h.role,
+            content: (h.content || "").slice(0, 600),
+          })),
+          { role: "user", content: message },
+        ];
 
-      const res = await fetch(`${base}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${config.apiKey}`,
-        },
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: usedModel,
-          temperature: 0.15,
-          max_tokens: 4096,
-          response_format: { type: "json_object" },
-          messages: openAiMessages,
-        }),
-      });
-      if (!res.ok) {
-        let errMsg = `HTTP ${res.status}`;
-        try {
-          const errJson = (await res.json()) as { error?: { message?: string } };
-          if (errJson?.error?.message) errMsg = errJson.error.message;
-        } catch {
-          // ignore
+        const res = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${config.apiKey}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: usedModel,
+            temperature: 0.15,
+            max_tokens: 4096,
+            response_format: { type: "json_object" },
+            messages: openAiMessages,
+          }),
+        });
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const errJson = (await res.json()) as { error?: { message?: string } };
+            if (errJson?.error?.message) errMsg = errJson.error.message;
+          } catch {
+            // ignore
+          }
+          return { decision: null, error: `${config.provider.toUpperCase()} API: ${errMsg}`, modelUsed: usedModel };
         }
-        return { decision: null, error: `${config.provider.toUpperCase()} API: ${errMsg}`, modelUsed: usedModel };
+        const json = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        rawOutput = json.choices?.[0]?.message?.content || "";
+      } finally {
+        clearTimeout(timer);
       }
-      const json = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      rawOutput = json.choices?.[0]?.message?.content || "";
     }
 
     const parsed = extractJsonObject(rawOutput);
@@ -820,12 +868,10 @@ export async function planWithExternalLlm(
     const msg =
       err instanceof Error
         ? err.name === "AbortError"
-          ? "Waktu tunggu koneksi AI habis (timeout 25 detik)"
+          ? "Waktu tunggu koneksi AI habis (timeout)"
           : err.message
         : "Gagal menghubungi server AI";
     return { decision: null, error: msg };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

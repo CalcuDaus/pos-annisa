@@ -16,6 +16,18 @@ import { getAiRuntimeConfig, planWithExternalLlm, saveAiRuntimeConfig, testExter
 import { buildDraftFromParsedIntent, buildVerifiedTransactionDraft } from "./drafts";
 import { buildVerifiedActionPlan, executeActionPlan, loadFullWebsiteSnapshot } from "./actions";
 import { generateFinancialReport } from "./reports";
+import {
+  exportTrainingDatasetJsonl,
+  extractRawActionsFromLegacyDraft,
+  extractRawActionsFromPlan,
+  findPrecedingUserMessage,
+  getFewShotTrainingExamples,
+  getTrainingStats,
+  markTrainingExampleVoided,
+  matchLearnedLocalPlan,
+  recordVerifiedTrainingExample,
+  syncTrainingFromChatHistory,
+} from "./training";
 import type {
   ActionPlanDraft,
   AiChatMessageRecord,
@@ -534,7 +546,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         // =====================================================================
         if (config.provider !== "builtin" && config.hasApiKey && messageText !== "__use_fee_as_principal__") {
           const db = await getDb();
-          const [recentHistRes, todayRpt] = await Promise.all([
+          const [recentHistRes, todayRpt, fewShotExamples] = await Promise.all([
             db.execute({
               sql: `SELECT role, content FROM ai_chat_messages
                     WHERE session_id = ? AND id < ?
@@ -544,6 +556,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             generateFinancialReport({ reportType: "summary", period: "today", branchId: effectiveBranchId }).catch(
               () => null
             ),
+            getFewShotTrainingExamples(messageText, accounts, 4).catch(() => []),
           ]);
 
           const recentHistory = recentHistRes.rows
@@ -579,6 +592,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
               auditSummaryText: todayRpt?.auditStatus?.message,
               snapshot: fullSnapshot,
               recentHistory,
+              fewShotExamples,
             }
           );
 
@@ -634,6 +648,22 @@ export const aiModule = new Elysia({ prefix: "/ai" })
                 content: assistantContent,
                 payload,
               });
+
+              // Self-learning: record verified Gemini auto-committed action into Local AI memory!
+              if (plan.status === "committed") {
+                const committedActions = extractRawActionsFromPlan(plan);
+                if (committedActions.length > 0) {
+                  void recordVerifiedTrainingExample({
+                    rawText: messageText,
+                    actions: committedActions,
+                    accounts,
+                    source: "gemini_auto",
+                    modelUsed: dec.modelUsed || config.model,
+                    sourceMessageId: assistantMsgRow.id,
+                  });
+                }
+              }
+
               return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
             }
 
@@ -734,34 +764,76 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         }
 
         // =====================================================================
-        // PATH 2: BUILT-IN DETERMINISTIC NLP FALLBACK (Zero-dependency, offline-safe)
-        // Supports balance opname, ledger sync, multi-line batch, and single-tx drafts!
+        // PATH 2: SELF-LEARNING LOCAL AI FALLBACK (Offline / API-Down Safe!)
+        // Tier 1: Learned Pattern Memory (trained from past confirmed chats!)
+        // Tier 2: Typo-tolerant Multi-Clause Built-in Parser (with konter shorthand!)
+        // SAFETY RULE: NEVER auto-commit when falling back from a failed LLM or shorthand!
         // =====================================================================
         if (messageText !== "__use_fee_as_principal__") {
-          const builtinMulti = parseBuiltinMultiActions(messageText, accounts, branches);
-          const hasSpecialOrBatch =
-            builtinMulti.length >= 2 ||
-            builtinMulti.some((a) => a.type === "adjust_balance" || a.type === "sync_ledger");
-
-          if (hasSpecialOrBatch) {
+          const learnedMatch = await matchLearnedLocalPlan(messageText, accounts);
+          if (learnedMatch && learnedMatch.actions.length > 0) {
             const plan = await buildVerifiedActionPlan(
-              builtinMulti,
+              learnedMatch.actions,
               fullSnapshot,
               user,
               effectiveBranchId
             );
-            const assistantContent =
-              plan.items.length === 1
-                ? plan.hasErrors
-                  ? `Saya sudah menyiapkan penyesuaian ini, namun ada kendala: **${plan.items[0].errors[0]}**`
-                  : `Siap dijalankan! Cek rincian penyesuaian saldo di bawah lalu klik **Konfirmasi & Jalankan**.`
-                : `Siap! Saya mendeteksi **${plan.items.length} perintah sekaligus**. Cek rincian perubahan saldo berurutan di bawah lalu klik **Konfirmasi & Jalankan**.`;
+            const shorthandNote =
+              learnedMatch.shorthandNotes.length > 0
+                ? `\n\nℹ️ Catatan singkatan: ${learnedMatch.shorthandNotes.join(", ")}.`
+                : "";
+            const assistantContent = `🧠 **AI Lokal Terlatih** (dipelajari dari riwayat chat Anda) menyiapkan **${plan.items.length} aksi** dengan validasi Selisih Rp 0. Periksa detailnya lalu klik **Konfirmasi & Jalankan**.${shorthandNote}`;
 
             const payload: AiMessagePayload = {
               kind: "plan",
               engine: "builtin",
+              modelUsed: "local-trained-memory",
               llmWarning: llmError,
-              plan,
+              plan: { ...plan, requiresConfirmation: true },
+              suggestedRoute: plan.suggestedRoute,
+            };
+            const assistantMsgRow = await persistChatMessage({
+              sessionId,
+              userId: user?.id ?? null,
+              branchId: effectiveBranchId,
+              role: "assistant",
+              content: assistantContent,
+              payload,
+            });
+            return { success: true, data: { userMessage: userMsgRow, assistantMessage: assistantMsgRow } };
+          }
+
+          const builtinMulti = parseBuiltinMultiActions(messageText, accounts, branches);
+          const hasSpecialOrBatch =
+            builtinMulti.actions.length >= 2 ||
+            builtinMulti.shorthandNotes.length > 0 ||
+            Boolean(llmError && builtinMulti.actions.length > 0) ||
+            builtinMulti.actions.some((a) => a.type === "adjust_balance" || a.type === "sync_ledger");
+
+          if (hasSpecialOrBatch) {
+            const plan = await buildVerifiedActionPlan(
+              builtinMulti.actions,
+              fullSnapshot,
+              user,
+              effectiveBranchId
+            );
+            const shorthandNote =
+              builtinMulti.shorthandNotes.length > 0
+                ? `\n\nℹ️ Angka singkat otomatis dibaca: **${builtinMulti.shorthandNotes.join(", ")}** — pastikan sudah benar sebelum konfirmasi.`
+                : "";
+            const assistantContent =
+              plan.items.length === 1
+                ? plan.hasErrors
+                  ? `Saya sudah menyiapkan aksi ini, namun ada kendala: **${plan.items[0].errors[0]}**`
+                  : `Siap dijalankan! Cek rincian di bawah lalu klik **Konfirmasi & Jalankan**.${shorthandNote}`
+                : `Siap! AI Lokal mendeteksi **${plan.items.length} transaksi/aksi sekaligus** dengan simulasi saldo berurutan (Selisih Rp 0). Cek daftar di bawah lalu klik **Konfirmasi & Jalankan**.${shorthandNote}`;
+
+            const payload: AiMessagePayload = {
+              kind: "plan",
+              engine: "builtin",
+              modelUsed: "pos-annisa-local-v3",
+              llmWarning: llmError,
+              plan: { ...plan, requiresConfirmation: true },
               suggestedRoute: plan.suggestedRoute,
             };
             const assistantMsgRow = await persistChatMessage({
@@ -937,8 +1009,9 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           ? `Siap dicatat! Cek rincian perubahan saldo di bawah — **validasi anti-selisih lulus (Selisih Rp 0)**. Klik **Konfirmasi & Simpan** (atau ubah angka langsung jika perlu).`
           : `Saya sudah membaca transaksinya, namun ada hal yang perlu diperbaiki sebelum disimpan agar tidak selisih: **${draft.errors[0]}**`;
 
-        // Optional Auto-Confirm mode (only if explicitly enabled, zero errors, and doesn't need new cash drawer creation)
+        // SAFETY GUARD: NEVER auto-commit when falling back from a failed LLM!
         const shouldAutoCommit =
+          !llmError &&
           Boolean(body.autoConfirm || config.autoConfirm) &&
           draft.canCommit &&
           !draft.autoCreateCashAccount;
@@ -1060,6 +1133,17 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             kind: "draft",
             draft: execRes.draft,
           });
+          const prevUser = await findPrecedingUserMessage(Number(body.messageId));
+          if (prevUser) {
+            const { accounts } = await loadAccountsAndBranches();
+            void recordVerifiedTrainingExample({
+              rawText: prevUser.content,
+              actions: extractRawActionsFromLegacyDraft(execRes.draft),
+              accounts,
+              source: "builtin_confirmed",
+              sourceMessageId: Number(body.messageId),
+            });
+          }
         }
 
         return {
@@ -1099,6 +1183,20 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             plan: execRes.plan,
             suggestedRoute: execRes.plan.suggestedRoute,
           });
+          if (execRes.committedCount > 0) {
+            const prevUser = await findPrecedingUserMessage(Number(body.messageId));
+            const committedActions = extractRawActionsFromPlan(execRes.plan);
+            if (prevUser && committedActions.length > 0) {
+              const { accounts } = await loadAccountsAndBranches();
+              void recordVerifiedTrainingExample({
+                rawText: prevUser.content,
+                actions: committedActions,
+                accounts,
+                source: "gemini_confirmed",
+                sourceMessageId: Number(body.messageId),
+              });
+            }
+          }
         }
 
         return {
@@ -1176,6 +1274,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
               plan: nextPlan,
               suggestedRoute: nextPlan.suggestedRoute,
             });
+            void markTrainingExampleVoided({ sourceMessageId: Number(body.messageId) });
           }
         }
 
@@ -1236,6 +1335,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             kind: "draft",
             draft: nextDraft,
           });
+          void markTrainingExampleVoided({ sourceMessageId: Number(body.messageId) });
         }
 
         return { success: true, message: voidRes.message };
@@ -1376,4 +1476,46 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         })
       ),
     }
-  );
+  )
+  .get("/training/stats", async ({ headers }) => {
+    try {
+      const user = await resolveRequestUser(headers);
+      if (user && user.role !== "owner") {
+        return { success: false, error: { code: "FORBIDDEN", message: "Hanya Owner yang dapat melihat data latihan AI lokal." } };
+      }
+      const stats = await getTrainingStats();
+      return { success: true, data: stats };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  })
+  .post("/training/sync", async ({ headers }) => {
+    try {
+      const user = await resolveRequestUser(headers);
+      if (!user || user.role !== "owner") {
+        return { success: false, error: { code: "FORBIDDEN", message: "Hanya Owner yang dapat melatih ulang memori AI lokal." } };
+      }
+      const { accounts } = await loadAccountsAndBranches();
+      const res = await syncTrainingFromChatHistory(accounts);
+      const stats = await getTrainingStats();
+      return {
+        success: true,
+        message: `AI Lokal selesai belajar dari ${res.synced} transaksi terverifikasi (total ${res.totalVerified} pola aktif).`,
+        data: { ...res, stats },
+      };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  })
+  .get("/training/export", async ({ headers }) => {
+    try {
+      const user = await resolveRequestUser(headers);
+      if (!user || user.role !== "owner") {
+        return { success: false, error: { code: "FORBIDDEN", message: "Hanya Owner yang dapat mengekspor dataset latih AI." } };
+      }
+      const exported = await exportTrainingDatasetJsonl();
+      return { success: true, data: exported };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  });

@@ -41,6 +41,15 @@
   let savingAi = $state(false);
   let testingAi = $state(false);
   let aiTestResult = $state<{ ok: boolean; text: string } | null>(null);
+  let trainingStats = $state<{
+    totalExamples: number;
+    verifiedCount: number;
+    voidedCount: number;
+    totalHits: number;
+    recentExamples: Array<{ id: number; rawText: string; actionCount: number; source: string; hitCount: number }>;
+  } | null>(null);
+  let syncingTraining = $state(false);
+  let exportingTraining = $state(false);
 
   // PWA Install state handled globally via $lib/stores/pwa.svelte.ts
   let isInstallingPwa = $state(false);
@@ -172,7 +181,7 @@
       aiModel = "pos-annisa-nlp-v2";
       aiBaseUrl = "";
     } else if (nextProvider === "gemini") {
-      aiModel = "gemini-3.5-flash-lite";
+      aiModel = "gemini-3-flash-preview";
       aiBaseUrl = "";
     } else if (nextProvider === "groq") {
       aiModel = "llama-3.3-70b-versatile";
@@ -256,9 +265,79 @@
     }
   }
 
+  async function loadTrainingStats() {
+    if (!auth.isOwner) return;
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`${API_URL}/api/v1/ai/training/stats`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      const json = await res.json();
+      if (json?.success && json.data) {
+        trainingStats = json.data;
+      }
+    } catch (err) {
+      console.error("Gagal muat statistik latihan AI lokal:", err);
+    }
+  }
+
+  async function handleSyncTraining() {
+    syncingTraining = true;
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`${API_URL}/api/v1/ai/training/sync`, {
+        method: "POST",
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      const json = await res.json();
+      if (json?.success) {
+        if (json.data?.stats) trainingStats = json.data.stats;
+        alertSuccess("AI Lokal Dilatih!", json.message || "Memori AI lokal diperbarui dari riwayat chat.");
+      } else {
+        alertError("Gagal Latih AI Lokal", json?.error?.message || "Tidak dapat menyinkronkan riwayat chat.");
+      }
+    } catch (err: any) {
+      alertError("Error", err.message);
+    } finally {
+      syncingTraining = false;
+    }
+  }
+
+  async function handleExportTrainingJsonl() {
+    exportingTraining = true;
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`${API_URL}/api/v1/ai/training/export`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      const json = await res.json();
+      if (json?.success && json.data) {
+        if (!json.data.count) {
+          alertError("Dataset Masih Kosong", "Belum ada transaksi terkonfirmasi yang terekam. Klik 'Latih dari Riwayat Chat' terlebih dahulu.");
+          return;
+        }
+        const blob = new Blob([json.data.jsonl], { type: "application/x-ndjson;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `pos-annisa-ai-training-${new Date().toISOString().slice(0, 10)}.jsonl`;
+        a.click();
+        URL.revokeObjectURL(url);
+        alertSuccess("Dataset Diunduh!", `${json.data.count} contoh percakapan terverifikasi berhasil diekspor ke format JSONL.`);
+      } else {
+        alertError("Gagal Ekspor", json?.error?.message || "Tidak dapat mengekspor dataset.");
+      }
+    } catch (err: any) {
+      alertError("Error", err.message);
+    } finally {
+      exportingTraining = false;
+    }
+  }
+
   onMount(() => {
     pwa.init();
     loadAiSettings();
+    loadTrainingStats();
   });
 </script>
 
@@ -568,11 +647,16 @@
                 <label for="ai-model" class="form-label">Nama Model</label>
                 {#if aiProvider === "gemini"}
                   <select id="ai-model" bind:value={aiModel} class="select font-mono">
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Direkomendasikan • Tercepat & Gratis)</option>
-                    <option value="gemini-flash-lite-latest">gemini-flash-lite-latest (Auto-Latest Lite)</option>
-                    <option value="gemini-3.5-flash">gemini-3.5-flash (Lebih Cerdas)</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                    <option value="gemini-3-flash-preview">gemini-3-flash-preview (Rekomendasi • Paling Cerdas & Cepat)</option>
+                    <option value="gemini-3.8-flash">gemini-3.8-flash (Gemini 3.8 Flash • Terbaru)</option>
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Super Stabil & Ringan)</option>
+                    <option value="gemini-3.5-flash">gemini-3.5-flash (Gemini 3.5 Flash)</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Gemini 3.5 Flash-Lite)</option>
+                    <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Butuh Cloud Billing AI Studio)</option>
                   </select>
+                  <span class="help-text">
+                    Auto-Failover aktif: jika model utama sibuk (503/429), sistem otomatis pindah ke model Gemini cadangan lalu ke AI Lokal Terlatih agar chat tidak pernah down.
+                  </span>
                 {:else}
                   <input id="ai-model" type="text" bind:value={aiModel} class="input font-mono" placeholder="llama-3.3-70b-versatile" />
                 {/if}
@@ -630,6 +714,57 @@
               {/if}
             </div>
           </form>
+
+          <!-- Self-Learning Local AI Memory & Dataset Section -->
+          <div class="local-training-box">
+            <div class="lt-header">
+              <div>
+                <strong>Memori &amp; Latihan AI Lokal (Cadangan Offline)</strong>
+                <p class="help-text" style="margin-top: 0.15rem;">
+                  Setiap transaksi chat yang dikonfirmasi otomatis direkam untuk melatih AI Lokal (anti-typo &amp; multi-transaksi) agar aplikasi tetap jalan walau API Key bermasalah.
+                </p>
+              </div>
+            </div>
+
+            {#if trainingStats}
+              <div class="lt-stats-grid">
+                <div class="lt-stat">
+                  <span>Pola Terlatih</span>
+                  <strong class="font-mono">{trainingStats.verifiedCount}</strong>
+                </div>
+                <div class="lt-stat">
+                  <span>Dipakai Offline</span>
+                  <strong class="font-mono">{trainingStats.totalHits}x</strong>
+                </div>
+                <div class="lt-stat">
+                  <span>VOID Diabaikan</span>
+                  <strong class="font-mono">{trainingStats.voidedCount}</strong>
+                </div>
+              </div>
+            {/if}
+
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem;">
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                style="flex: 1;"
+                disabled={syncingTraining}
+                onclick={handleSyncTraining}
+              >
+                <RefreshCw size={14} class={syncingTraining ? "spinning" : ""} />
+                {syncingTraining ? "Melatih dari Riwayat..." : "Latih dari Riwayat Chat"}
+              </button>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                disabled={exportingTraining}
+                onclick={handleExportTrainingJsonl}
+              >
+                <Download size={14} />
+                {exportingTraining ? "Mengekspor..." : "Unduh Dataset (.jsonl)"}
+              </button>
+            </div>
+          </div>
         </div>
       {/if}
     </div>
@@ -935,5 +1070,46 @@
   .help-text {
     font-size: 0.75rem;
     color: var(--text-muted);
+  }
+
+  .local-training-box {
+    margin-top: 1.25rem;
+    padding-top: 1.1rem;
+    border-top: 1px dashed var(--border-subtle);
+  }
+
+  .lt-header strong {
+    font-size: 0.88rem;
+    color: var(--text-main);
+  }
+
+  .lt-stats-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-top: 0.65rem;
+  }
+
+  .lt-stat {
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 0.55rem 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .lt-stat span {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+
+  .lt-stat strong {
+    font-size: 1rem;
+    font-weight: 800;
+    color: var(--palette-coral);
   }
 </style>

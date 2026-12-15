@@ -314,6 +314,22 @@ const SCHEMA_STATEMENTS: string[] = [
     response_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
+  `CREATE TABLE IF NOT EXISTS ai_training_examples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    raw_text TEXT NOT NULL,
+    normalized_text TEXT NOT NULL,
+    pattern_template TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'action_plan',
+    actions_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'gemini_confirmed',
+    model_used TEXT,
+    verified INTEGER NOT NULL DEFAULT 1,
+    voided INTEGER NOT NULL DEFAULT 0,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    source_message_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
   `CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)`,
   `CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`,
@@ -327,9 +343,11 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date)`,
   `CREATE INDEX IF NOT EXISTS idx_inventory_product_created ON inventory_logs(product_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_ai_chat_session_created ON ai_chat_messages(session_id, created_at ASC, id ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_training_verified ON ai_training_examples(verified, voided, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_training_pattern ON ai_training_examples(pattern_template)`,
 ];
 
-const CURRENT_SCHEMA_VERSION = "2";
+const CURRENT_SCHEMA_VERSION = "3";
 
 async function ensureColumn(
   client: Client,
@@ -347,9 +365,9 @@ async function ensureColumn(
 async function runSchemaAndBootstrap(client: Client, forceDdl = false): Promise<void> {
   if (!forceDdl) {
     const existing = await client.execute(
-      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'branches', 'accounts', 'app_settings', 'ai_chat_messages', 'idempotency_keys')"
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'branches', 'accounts', 'app_settings', 'ai_chat_messages', 'idempotency_keys', 'ai_training_examples')"
     );
-    if (Number(existing.rows[0]?.cnt ?? 0) === 7) {
+    if (Number(existing.rows[0]?.cnt ?? 0) === 8) {
       const verRes = await client.execute(
         "SELECT value FROM app_settings WHERE key = 'schema_version' LIMIT 1"
       );

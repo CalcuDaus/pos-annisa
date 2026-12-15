@@ -8,6 +8,60 @@ interface AmountToken {
   end: number;
   raw: string;
   role: "fee" | "principal" | "unknown";
+  wasShorthand?: boolean;
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  if (Math.abs(m - n) > 2) return 3;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+const TYPO_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\b(?:blii+|belli|belii)\b/gi, "beli"],
+  [/\b(?:tark|tarikk+|trik|narikk+)\b/gi, "tarik"],
+  [/\b(?:tuni|tuanai|tunaii+)\b/gi, "tunai"],
+  [/\b(?:pengluaran|pngeluaran|pengeluran|pngeluran)\b/gi, "pengeluaran"],
+  [/\b(?:trasnfer|trnsfer|tranfer|trnsf|trf)\b/gi, "transfer"],
+  [/\b(?:untng|untungg+|utng)\b/gi, "untung"],
+  [/\b(?:admn|admiin|adimn)\b/gi, "admin"],
+  [/\b(?:penyesuian|sesuain|sesuaikn|opnme|opnam)\b/gi, "penyesuaian"],
+  [/\b(?:laporann+|laporn|lpron)\b/gi, "laporan"],
+  [/\b(?:sldo|saldoo+|slado)\b/gi, "saldo"],
+  [/\b(?:selsih|selish|slish)\b/gi, "selisih"],
+  [/\b(?:gopy|gopey|gpay|gpy|gp)\b/gi, "gopay"],
+  [/\b(?:dna|danaa+)\b/gi, "dana"],
+  [/\b(?:jula|jlia|jullia)\b/gi, "julia"],
+  [/\b(?:mndiri|mandri|mndri)\b/gi, "mandiri"],
+  [/\b(?:sebank|sbank|sbk)\b/gi, "seabank"],
+  [/\b(?:suprbank|superbnk)\b/gi, "superbank"],
+  [/\b(?:hnim|hanimm)\b/gi, "hanim"],
+  [/\b(?:firdus|firdas|firdauz)\b/gi, "firdaus"],
+  [/\b(?:bisns|bisnss)\b/gi, "bisnis"],
+  [/\b(?:trs|trus)\b/gi, "terus"],
+  [/\b(?:sma|sm)\b/gi, "sama"],
+];
+
+export function normalizeIndonesianTypos(text: string): string {
+  let out = text.replace(/\u00a0/g, " ").trim();
+  for (const [regex, rep] of TYPO_REPLACEMENTS) {
+    out = out.replace(regex, rep);
+  }
+  return out;
 }
 
 const WORD_AMOUNTS: Array<{ regex: RegExp; value: number }> = [
@@ -39,8 +93,7 @@ const FEE_KEYWORDS_BEFORE = /\b(?:untung(?:nya)?|laba(?:nya)?|profit|admin(?:nya
 const FEE_KEYWORDS_AFTER = /^\s*(?:untung(?:nya)?|laba(?:nya)?|profit|admin(?:nya)?|adm|fee|biaya\s+admin|jasa|cuan)\b(?!\s*(?:rp\.?\s*)?(?:\d|seribu|dua|tiga|lima|sepuluh|seratus|setengah|sejuta|goceng|seceng|cepek|gocap|noban))/i;
 
 function normalizeText(text: string): string {
-  return text
-    .replace(/\u00a0/g, " ")
+  return normalizeIndonesianTypos(text)
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -74,14 +127,18 @@ function parseNumericToken(numStr: string, unitStr: string): number {
   return Number.isFinite(val) ? Math.round(val) : 0;
 }
 
-export function extractMoneyTokens(text: string): AmountToken[] {
+export function extractMoneyTokens(
+  text: string,
+  options?: { allowKonterShorthand?: boolean }
+): AmountToken[] {
   const tokens: AmountToken[] = [];
   const occupied: Array<[number, number]> = [];
+  const allowShorthand = options?.allowKonterShorthand ?? false;
 
   const isOccupied = (s: number, e: number) =>
     occupied.some(([os, oe]) => Math.max(s, os) < Math.min(e, oe));
 
-  // 1. Numeric expressions: "Rp 50.000", "100rb", "10 ribu", "1.5jt", "1,5 juta", "50k", "50000"
+  // 1. Numeric expressions: "Rp 50.000", "100rb", "10 ribu", "1.5jt", "1,5 juta", "50k", "50000", or konter shorthand ("90" -> 90.000)
   const numRegex = /(?:rp\.?\s*)?(\d+(?:[.,]\d+)?)\s*(juta|jt|ribu|rb|k)?\b/gi;
   let match: RegExpExecArray | null;
   while ((match = numRegex.exec(text)) !== null) {
@@ -91,24 +148,36 @@ export function extractMoneyTokens(text: string): AmountToken[] {
     const start = match.index;
     const end = start + raw.length;
 
-    // Skip tiny standalone numbers that look like branch numbers ("toko 1", "cabang 2", "7 hari", "30 hari")
-    const beforeSnippet = text.slice(Math.max(0, start - 20), start);
-    const afterSnippet = text.slice(end, Math.min(text.length, end + 20));
+    // Skip standalone numbers that look like branch/date/count numbers ("toko 1", "cabang 2", "7 hari", "3 transaksi")
+    const beforeSnippet = text.slice(Math.max(0, start - 22), start);
+    const afterSnippet = text.slice(end, Math.min(text.length, end + 22));
+    let wasShorthand = false;
+    let value = parseNumericToken(numPart, unitPart);
+
     if (!unitPart && !raw.toLowerCase().startsWith("rp")) {
-      const numericVal = parseNumericToken(numPart, "");
-      if (/(?:toko|cabang|ponsel|hp|no\.?|nomor|tgl|tanggal|jam)\s*$/i.test(beforeSnippet)) {
+      if (/(?:toko|cabang|ponsel|hp|no\.?|nomor|tgl|tanggal|jam|catat|input|buat|tambah)\s*$/i.test(beforeSnippet)) {
         continue;
       }
-      if (/^\s*(?:hari|minggu|bulan|tahun|jam|menit|detik|transaksi|trx|kali|orang)\b/i.test(afterSnippet)) {
+      if (/^\s*(?:hari|minggu|bulan|tahun|jam|menit|detik|transaksi|trx|kali|orang|item|pcs|buah|unit|sekaligus|perintah|data|rekening|akun)\b/i.test(afterSnippet)) {
         continue;
       }
-      // Ignore small non-currency bare integers < 500 unless preceded by fee/money cue
-      if (numericVal < 500 && !FEE_KEYWORDS_BEFORE.test(beforeSnippet) && !FEE_KEYWORDS_AFTER.test(afterSnippet)) {
+      // List numbering like "1." or "2)" at start of segment
+      if (/^\s*[.)]\s/.test(afterSnippet) && value <= 25) {
         continue;
+      }
+
+      if (value < 500) {
+        const isFeeAdjacent = FEE_KEYWORDS_BEFORE.test(beforeSnippet) || FEE_KEYWORDS_AFTER.test(afterSnippet);
+        if (allowShorthand && value >= 1 && value <= 999) {
+          // Indonesian konter shorthand: "dana julia 90" -> 90.000, "untung 5" -> 5.000
+          value = value * 1000;
+          wasShorthand = true;
+        } else if (!isFeeAdjacent) {
+          continue;
+        }
       }
     }
 
-    const value = parseNumericToken(numPart, unitPart);
     if (value <= 0) continue;
 
     occupied.push([start, end]);
@@ -116,7 +185,7 @@ export function extractMoneyTokens(text: string): AmountToken[] {
     if (FEE_KEYWORDS_BEFORE.test(beforeSnippet) || FEE_KEYWORDS_AFTER.test(afterSnippet)) {
       role = "fee";
     }
-    tokens.push({ value, start, end, raw, role });
+    tokens.push({ value, start, end, raw, role, wasShorthand });
   }
 
   // 2. Spoken Indonesian word numbers ("seratus ribu", "lima puluh ribu", "goceng", "cepek", etc.)
@@ -165,19 +234,26 @@ export function matchAccountInText(
     if (lower.includes(nameLower)) {
       score += 120 + nameLower.length;
     } else {
-      // Token-based partial match ("dana julia" -> "dana", "julia")
+      // Token-based partial & typo-tolerant fuzzy match ("dana julia" -> "dana", "julia")
       const words = nameLower.split(/[\s\-_()/]+/).filter((w) => w.length >= 2);
+      const inputTokens = lower.split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
       let matchedWords = 0;
       for (const w of words) {
+        const isGeneric = w === "kas" || w === "toko" || w === "tunai" || w === "rekening" || w === "annisa" || w === "ponsel";
         if (new RegExp(`\\b${escapeRegex(w)}\\b`, "i").test(lower)) {
           matchedWords++;
-          // Give higher weight to distinctive owner/account names like "julia", "seabank", "bri"
-          const isGeneric = w === "kas" || w === "toko" || w === "tunai" || w === "rekening";
-          score += isGeneric ? 22 : 45;
+          score += isGeneric ? 20 : 48;
+        } else if (!isGeneric && w.length >= 4) {
+          const maxDist = w.length >= 6 ? 2 : 1;
+          const fuzzyHit = inputTokens.some((tok) => Math.abs(tok.length - w.length) <= maxDist && levenshteinDistance(tok, w) <= maxDist);
+          if (fuzzyHit) {
+            matchedWords++;
+            score += 34;
+          }
         }
       }
       if (matchedWords === words.length && words.length > 0) {
-        score += 40;
+        score += 42;
       }
     }
 
@@ -396,7 +472,10 @@ export function parseIndonesianPosIntent(
     return reportResult;
   }
 
-  const tokens = extractMoneyTokens(text);
+  const hasAccountMention = Boolean(matchAccountInText(text, accounts));
+  const tokens = extractMoneyTokens(text, {
+    allowKonterShorthand: hasAccountMention || hasOwnActionVerb(text),
+  });
   const feeTokens = tokens.filter((t) => t.role === "fee");
   const nonFeeTokens = tokens.filter((t) => t.role !== "fee");
 
@@ -610,25 +689,127 @@ export function parseIndonesianPosIntent(
   };
 }
 
+function detectLeadingVerbPrefix(clause: string): string | null {
+  const lower = clause.toLowerCase().trim();
+  if (/^(?:orang\s+beli|pelanggan\s+beli|beli|top\s*up|isi\s+saldo|setor\s+tunai)\b/.test(lower)) {
+    return "beli";
+  }
+  if (/^(?:tarik\s+tunai|tarik\s+saldo|tarik\s+uang|tarik|narik|cairkan|cairin)\b/.test(lower)) {
+    return "tarik tunai";
+  }
+  if (/^(?:pengeluaran|keluar\s+uang|bayar)\b/.test(lower)) {
+    return "pengeluaran";
+  }
+  if (/^(?:penyesuaian|sesuaikan|opname|ubah\s+saldo|set\s+saldo|koreksi\s+saldo)\b/.test(lower)) {
+    return "penyesuaian saldo";
+  }
+  if (/^(?:tambah\s+modal|isi\s+modal|setor\s+modal)\b/.test(lower)) {
+    return "tambah modal";
+  }
+  if (/^(?:pemasukan|income)\b/.test(lower)) {
+    return "pemasukan";
+  }
+  return null;
+}
+
+function hasOwnActionVerb(clause: string): boolean {
+  return /\b(?:beli|top\s*up|isi\s+saldo|setor|tarik|narik|cair|pengeluaran|bayar|transfer|pindah|geser|penyesuaian|sesuaikan|opname|ubah\s+saldo|set\s+saldo|tambah\s+modal|pemasukan|sinkron|nolkan|hapus|tambah\s+produk|catat\s+hutang|hutang|titipan)\b/i.test(
+    clause
+  );
+}
+
 /**
- * Built-in multi-line / multi-item fallback parser supporting balance opname, ledger sync,
- * and batched financial transactions even without external LLM.
+ * Splits compound Indonesian kasir prompts like:
+ * - "beli dana julia 90 dan gopay 10rb" -> ["beli dana julia 90", "beli gopay 10rb"]
+ * - "1. beli dana 50rb untung 3rb dana julia\n2. pengeluaran makan 20rb"
+ * Preserves phrases like "transfer 100rb dari kas ke dana julia" or "cek selisih dan saldo".
+ */
+export function splitMultiCommandClauses(
+  rawMessage: string,
+  accounts: AccountRecord[]
+): string[] {
+  const cleanedRoot = normalizeIndonesianTypos(rawMessage)
+    .replace(/^(?:tolong\s+)?(?:catat|input(?:kan)?|masukkan|proses|lakukan)\s+(?:\d+\s+)?(?:transaksi|perintah|aksi|data)?\s*(?:sekaligus)?\s*[:,-]?\s*/i, "")
+    .trim();
+
+  // Step 1: Split by hard delimiters (newlines, semicolons, numbered list prefixes)
+  const hardParts = cleanedRoot
+    .split(/[\r\n;]+|(?:\s+(?=\d+[.)]\s+))/)
+    .map((s) => s.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
+    .filter((s) => s.length >= 3);
+
+  // Step 2: Smart conjunction split ("dan", "sama", "lalu", "terus", "+", "&", or ", ") when BOTH sides look like independent clauses
+  const expanded: string[] = [];
+  for (const part of hardParts) {
+    // Don't split internal transfer "dari X ke Y" unless there's another connector outside
+    const connectorRegex = /\s+(?:dan|sama|lalu|terus|serta|\+|&)\s+|,\s+(?=(?:orang\s+beli|beli|tarik|narik|pengeluaran|bayar|transfer|pindah|tambah|penyesuaian|sesuaikan|opname|pemasukan|catat)\b)/i;
+    const candidateParts = part.split(connectorRegex).map((s) => s.trim()).filter(Boolean);
+
+    if (candidateParts.length <= 1) {
+      expanded.push(part);
+      continue;
+    }
+
+    // Only keep a split if at least 2 sub-parts contain a money amount (including konter shorthand) OR an account/verb!
+    const validSplitParts = candidateParts.filter((cp) => {
+      const hasAcc = Boolean(matchAccountInText(cp, accounts));
+      const toks = extractMoneyTokens(cp, { allowKonterShorthand: true });
+      return toks.length > 0 || (hasAcc && hasOwnActionVerb(cp));
+    });
+
+    if (validSplitParts.length >= 2) {
+      expanded.push(...candidateParts);
+    } else {
+      expanded.push(part);
+    }
+  }
+
+  // Step 3: Inherit shared verb from previous clause ("beli dana julia 90" + "gopay 10rb" -> "beli gopay 10rb")
+  let lastVerb: string | null = null;
+  return expanded.map((clause) => {
+    const ownVerb = detectLeadingVerbPrefix(clause);
+    if (ownVerb) {
+      lastVerb = ownVerb;
+      return clause;
+    }
+    if (lastVerb && !hasOwnActionVerb(clause)) {
+      const hasAcc = Boolean(matchAccountInText(clause, accounts));
+      const toks = extractMoneyTokens(clause, { allowKonterShorthand: true });
+      if (hasAcc && toks.length > 0) {
+        return `${lastVerb} ${clause}`;
+      }
+    }
+    return clause;
+  });
+}
+
+/**
+ * Built-in typo-tolerant multi-clause parser supporting balance opname, ledger sync,
+ * shorthand konter numbers (e.g. "90" -> 90.000), and batched financial transactions
+ * even when external AI API is offline or rate-limited!
  */
 export function parseBuiltinMultiActions(
   rawMessage: string,
   accounts: AccountRecord[],
   branches: BranchRecord[]
-): RawAiAction[] {
-  // Split by newlines or semicolons (only treat as batch if >= 1 valid action is parsed)
-  const segments = rawMessage
-    .split(/[\r\n;]+/)
-    .map((s) => s.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
-    .filter((s) => s.length >= 4);
-
+): { actions: RawAiAction[]; shorthandNotes: string[]; clauseCount: number } {
+  const segments = splitMultiCommandClauses(rawMessage, accounts);
   const actions: RawAiAction[] = [];
+  const shorthandNotes: string[] = [];
 
   for (const seg of segments) {
-    const lower = seg.toLowerCase();
+    const normalizedSeg = normalizeText(seg);
+    const lower = normalizedSeg.toLowerCase();
+    const matchedAccForShort = matchAccountInText(normalizedSeg, accounts);
+    const segTokens = extractMoneyTokens(normalizedSeg, {
+      allowKonterShorthand: Boolean(matchedAccForShort) || hasOwnActionVerb(normalizedSeg),
+    });
+
+    for (const tk of segTokens) {
+      if (tk.wasShorthand) {
+        shorthandNotes.push(`"${tk.raw}" dibaca sebagai Rp ${tk.value.toLocaleString("id-ID")}`);
+      }
+    }
 
     // 1. Balance adjustment / opname: "sesuaikan saldo dana julia jadi 525434" / "penyesuaian saldo dana julia real 525434"
     const isAdjustBalance =
@@ -636,9 +817,8 @@ export function parseBuiltinMultiActions(
         lower
       );
     if (isAdjustBalance) {
-      const matchedAcc = matchAccountInText(seg, accounts);
-      const tokens = extractMoneyTokens(seg);
-      const targetVal = tokens.length > 0 ? tokens[tokens.length - 1].value : null;
+      const matchedAcc = matchAccountInText(normalizedSeg, accounts);
+      const targetVal = segTokens.length > 0 ? segTokens[segTokens.length - 1].value : null;
       if (matchedAcc && targetVal !== null && targetVal >= 0) {
         actions.push({
           type: "adjust_balance",
@@ -654,7 +834,7 @@ export function parseBuiltinMultiActions(
 
     // 2. Historical ledger sync: "sinkronkan buku mutasi" / "nolkan selisih historis"
     if (/\b(?:sinkron(?:kan)?\s+(?:buku|mutasi|selisih|audit)|nolkan\s+selisih|rapikan\s+selisih)\b/i.test(lower)) {
-      const matchedAcc = matchAccountInText(seg, accounts);
+      const matchedAcc = matchAccountInText(normalizedSeg, accounts);
       actions.push({
         type: "sync_ledger",
         accountId: matchedAcc?.id ?? null,
@@ -663,8 +843,8 @@ export function parseBuiltinMultiActions(
       continue;
     }
 
-    // 3. Standard built-in financial transactions
-    const parsed = parseIndonesianPosIntent(seg, accounts, branches, null);
+    // 3. Standard built-in financial transactions (with typo normalization & shorthand support!)
+    const parsed = parseIndonesianPosIntent(normalizedSeg, accounts, branches, null);
     if (
       (parsed.intent === "exchange_cash_to_digital" ||
         parsed.intent === "exchange_digital_to_cash" ||
@@ -694,5 +874,5 @@ export function parseBuiltinMultiActions(
     }
   }
 
-  return actions;
+  return { actions, shorthandNotes, clauseCount: segments.length };
 }

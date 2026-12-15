@@ -867,6 +867,10 @@
               <div class="msg-meta-footer">
                 {#if msg.role === "assistant" && msg.payload?.engine === "llm"}
                   <span class="msg-engine-tag">⚡ {msg.payload.modelUsed || "LLM"}</span>
+                {:else if msg.role === "assistant" && msg.payload?.modelUsed === "local-trained-memory"}
+                  <span class="msg-engine-tag">🧠 AI Lokal Terlatih</span>
+                {:else if msg.role === "assistant" && msg.payload?.modelUsed === "pos-annisa-local-v3"}
+                  <span class="msg-engine-tag">🛡️ AI Lokal Anti-Typo</span>
                 {/if}
                 <span class="msg-time">{formatClock(msg.created_at)}</span>
               </div>
