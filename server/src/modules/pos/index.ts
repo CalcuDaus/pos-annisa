@@ -1,5 +1,7 @@
 import { Elysia } from "elysia";
-import { getDb, isDbConfigured, toNum, toStr, formatDbError } from "../../config/db";
+import { getDb, isDbConfigured, toNum, toStr, toNullableStr, formatDbError } from "../../config/db";
+import { getWibRange, isVoidedNote } from "../../config/accounting";
+import { getSession } from "../auth/sessions";
 import { CheckoutRequestSchema } from "../../types/schema";
 
 interface ProductRow {
@@ -10,9 +12,507 @@ interface ProductRow {
   stock: number;
 }
 
-export const posModule = new Elysia({ prefix: "/pos" }).post(
+export interface TransactionLogItem {
+  uid: string;
+  id: number;
+  type: "sale" | "exchange" | "transfer" | "expense";
+  typeLabel: string;
+  reference: string;
+  title: string;
+  subtitle: string;
+  amount: number;
+  fee: number;
+  direction: "in" | "out" | "neutral";
+  accountLabel: string;
+  paymentMethod: string | null;
+  branchId: string;
+  cashierName: string | null;
+  customerName: string | null;
+  note: string | null;
+  isVoided: boolean;
+  createdAt: string;
+  saleDetail?: {
+    invoice: string;
+    total: number;
+    payment: number;
+    change: number;
+    paymentMethod: string;
+    accountName: string;
+    customerName: string | null;
+    cashierName: string | null;
+    createdAt: string;
+    items: Array<{
+      productId: number;
+      name: string;
+      quantity: number;
+      price: number;
+      subtotal: number;
+    }>;
+  };
+  exchangeDetail?: {
+    exchangeType: "cash_to_digital" | "digital_to_cash";
+    digitalAccountName: string;
+    cashAccountName: string;
+    principalAmount: number;
+    adminFee: number;
+    totalReceived: number;
+    feeSettlement: string;
+  };
+  transferDetail?: {
+    fromAccountName: string;
+    toAccountName: string;
+    amount: number;
+    transferFee: number;
+    totalDeducted: number;
+  };
+  expenseDetail?: {
+    category: string;
+    accountName: string | null;
+    date: string;
+  };
+}
+
+function matchesBranch(itemBranchId: string, targetBranch: string): boolean {
+  if (!targetBranch || targetBranch === "all") return true;
+  return itemBranchId === targetBranch || itemBranchId === "all";
+}
+
+async function fetchTransactionLogs(options: {
+  branchId: string;
+  type: string;
+  startIso?: string;
+  endIso?: string;
+  perTableLimit: number;
+}): Promise<TransactionLogItem[]> {
+  const db = await getDb();
+  const { branchId, type, startIso, endIso, perTableLimit } = options;
+
+  const includeSales = type === "all" || type === "sale";
+  const includeExchanges = type === "all" || type === "exchange";
+  const includeTransfers = type === "all" || type === "transfer";
+  const includeExpenses = type === "all" || type === "expense";
+
+  const timeWhere = startIso && endIso ? "WHERE created_at >= ? AND created_at <= ?" : "";
+  const timeArgs = startIso && endIso ? [startIso, endIso] : [];
+
+  const [salesRes, exchangesRes, transfersRes, expensesRes] = await Promise.all([
+    includeSales
+      ? db.execute({
+          sql: `SELECT
+                  s.id, s.invoice, s.total, s.payment, s.change, s.payment_method, s.created_at,
+                  a.account_name, a.branch_id AS account_branch_id,
+                  c.name AS customer_name,
+                  u.name AS cashier_name
+                FROM sales s
+                LEFT JOIN accounts a ON a.id = s.account_id
+                LEFT JOIN customers c ON c.id = s.customer_id
+                LEFT JOIN users u ON u.id = s.user_id
+                ${startIso && endIso ? "WHERE s.created_at >= ? AND s.created_at <= ?" : ""}
+                ORDER BY s.created_at DESC, s.id DESC
+                LIMIT ?`,
+          args: [...timeArgs, perTableLimit],
+        })
+      : Promise.resolve({ rows: [] }),
+    includeExchanges
+      ? db.execute({
+          sql: `SELECT
+                  e.id, e.reference_no, e.type, e.principal_amount, e.admin_fee, e.total_received,
+                  e.fee_settlement, e.note, e.created_at,
+                  da.account_name AS digital_account_name, da.branch_id AS digital_branch_id,
+                  ca.account_name AS cash_account_name, ca.branch_id AS cash_branch_id,
+                  c.name AS customer_name,
+                  u.name AS cashier_name
+                FROM exchange_transactions e
+                LEFT JOIN accounts da ON da.id = e.digital_account_id
+                LEFT JOIN accounts ca ON ca.id = e.cash_account_id
+                LEFT JOIN customers c ON c.id = e.customer_id
+                LEFT JOIN users u ON u.id = e.user_id
+                ${startIso && endIso ? "WHERE e.created_at >= ? AND e.created_at <= ?" : ""}
+                ORDER BY e.created_at DESC, e.id DESC
+                LIMIT ?`,
+          args: [...timeArgs, perTableLimit],
+        })
+      : Promise.resolve({ rows: [] }),
+    includeTransfers
+      ? db.execute({
+          sql: `SELECT
+                  t.id, t.reference_no, t.amount, t.transfer_fee, t.total_deducted, t.note, t.created_at,
+                  fa.account_name AS from_account_name, fa.branch_id AS from_branch_id,
+                  ta.account_name AS to_account_name, ta.branch_id AS to_branch_id,
+                  u.name AS cashier_name
+                FROM account_transfers t
+                LEFT JOIN accounts fa ON fa.id = t.from_account_id
+                LEFT JOIN accounts ta ON ta.id = t.to_account_id
+                LEFT JOIN users u ON u.id = t.user_id
+                ${startIso && endIso ? "WHERE t.created_at >= ? AND t.created_at <= ?" : ""}
+                ORDER BY t.created_at DESC, t.id DESC
+                LIMIT ?`,
+          args: [...timeArgs, perTableLimit],
+        })
+      : Promise.resolve({ rows: [] }),
+    includeExpenses
+      ? db.execute({
+          sql: `SELECT
+                  ex.id, ex.date, ex.amount, ex.category, ex.description, ex.branch_id, ex.created_at,
+                  a.account_name, a.branch_id AS account_branch_id
+                FROM expenses ex
+                LEFT JOIN accounts a ON a.id = ex.account_id
+                ${timeWhere.replaceAll("created_at", "ex.created_at")}
+                ORDER BY ex.created_at DESC, ex.id DESC
+                LIMIT ?`,
+          args: [...timeArgs, perTableLimit],
+        })
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  // Fetch sale items in one batch query for all returned sales
+  const saleIds = salesRes.rows.map((r) => toNum(r.id)).filter((id) => id > 0);
+  const saleItemsMap = new Map<
+    number,
+    Array<{ productId: number; name: string; quantity: number; price: number; subtotal: number }>
+  >();
+
+  if (saleIds.length > 0) {
+    const placeholders = saleIds.map(() => "?").join(", ");
+    const itemsRes = await db.execute({
+      sql: `SELECT si.sale_id, si.product_id, si.quantity, si.price, si.subtotal, p.name AS product_name
+            FROM sale_items si
+            LEFT JOIN products p ON p.id = si.product_id
+            WHERE si.sale_id IN (${placeholders})
+            ORDER BY si.id ASC`,
+      args: saleIds,
+    });
+
+    for (const row of itemsRes.rows) {
+      const sid = toNum(row.sale_id);
+      const list = saleItemsMap.get(sid) || [];
+      list.push({
+        productId: toNum(row.product_id),
+        name: toStr(row.product_name, `Produk #${toNum(row.product_id)}`),
+        quantity: toNum(row.quantity),
+        price: toNum(row.price),
+        subtotal: toNum(row.subtotal),
+      });
+      saleItemsMap.set(sid, list);
+    }
+  }
+
+  const logs: TransactionLogItem[] = [];
+
+  for (const row of salesRes.rows) {
+    const id = toNum(row.id);
+    const resolvedBranch = toStr(row.account_branch_id, "all");
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+
+    const invoice = toStr(row.invoice, `INV-${id}`);
+    const total = toNum(row.total);
+    const payment = toNum(row.payment);
+    const change = toNum(row.change);
+    const paymentMethod = toStr(row.payment_method, "Tunai");
+    const accountName = toStr(row.account_name, "Kasir");
+    const customerName = toNullableStr(row.customer_name);
+    const cashierName = toNullableStr(row.cashier_name);
+    const createdAt = toStr(row.created_at);
+    const items = saleItemsMap.get(id) || [];
+
+    const totalQty = items.reduce((s, it) => s + it.quantity, 0);
+    const previewNames = items
+      .slice(0, 2)
+      .map((it) => `${it.name} x${it.quantity}`)
+      .join(", ");
+    const extraCount = items.length > 2 ? ` +${items.length - 2} lainnya` : "";
+    const title = items.length > 0 ? `${previewNames}${extraCount}` : `Penjualan ${invoice}`;
+
+    const subtitleParts = [`${totalQty || items.length} item`, paymentMethod, accountName];
+    if (customerName && customerName !== "Pelanggan Umum") {
+      subtitleParts.push(customerName);
+    }
+
+    logs.push({
+      uid: `sale-${id}`,
+      id,
+      type: "sale",
+      typeLabel: "Penjualan POS",
+      reference: invoice,
+      title,
+      subtitle: subtitleParts.join(" • "),
+      amount: total,
+      fee: 0,
+      direction: "in",
+      accountLabel: accountName,
+      paymentMethod,
+      branchId: resolvedBranch,
+      cashierName,
+      customerName,
+      note: null,
+      isVoided: false,
+      createdAt,
+      saleDetail: {
+        invoice,
+        total,
+        payment,
+        change,
+        paymentMethod,
+        accountName,
+        customerName,
+        cashierName,
+        createdAt,
+        items,
+      },
+    });
+  }
+
+  for (const row of exchangesRes.rows) {
+    const id = toNum(row.id);
+    const digBranch = toStr(row.digital_branch_id, "all");
+    const cashBranch = toStr(row.cash_branch_id, "all");
+    const resolvedBranch = digBranch !== "all" ? digBranch : cashBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+
+    const exchangeType = toStr(row.type) === "digital_to_cash" ? "digital_to_cash" : "cash_to_digital";
+    const digitalName = toStr(row.digital_account_name, "Saldo Digital");
+    const cashName = toStr(row.cash_account_name, "Kas Tunai");
+    const principalAmount = toNum(row.principal_amount);
+    const adminFee = toNum(row.admin_fee);
+    const totalReceived = toNum(row.total_received);
+    const note = toNullableStr(row.note);
+    const voided = isVoidedNote(note);
+    const isBuyDigital = exchangeType === "cash_to_digital";
+
+    const title = isBuyDigital
+      ? `Beli Saldo ${digitalName}`
+      : `Tarik Tunai ${digitalName}`;
+    const accountLabel = isBuyDigital
+      ? `${cashName} → ${digitalName}`
+      : `${digitalName} → ${cashName}`;
+
+    const subtitleParts = [accountLabel];
+    if (adminFee > 0) {
+      subtitleParts.push(`Fee Rp ${adminFee.toLocaleString("id-ID")}`);
+    }
+    const customerName = toNullableStr(row.customer_name);
+    if (customerName) subtitleParts.push(customerName);
+
+    logs.push({
+      uid: `exchange-${id}`,
+      id,
+      type: "exchange",
+      typeLabel: isBuyDigital ? "Beli Saldo" : "Tarik Tunai",
+      reference: toStr(row.reference_no, `EX-${id}`),
+      title,
+      subtitle: subtitleParts.join(" • "),
+      amount: principalAmount,
+      fee: adminFee,
+      direction: "in",
+      accountLabel,
+      paymentMethod: isBuyDigital ? "Tunai → Digital" : "Digital → Tunai",
+      branchId: resolvedBranch,
+      cashierName: toNullableStr(row.cashier_name),
+      customerName,
+      note,
+      isVoided: voided,
+      createdAt: toStr(row.created_at),
+      exchangeDetail: {
+        exchangeType,
+        digitalAccountName: digitalName,
+        cashAccountName: cashName,
+        principalAmount,
+        adminFee,
+        totalReceived,
+        feeSettlement: toStr(row.fee_settlement, isBuyDigital ? "add_cash" : "deduct_cash"),
+      },
+    });
+  }
+
+  for (const row of transfersRes.rows) {
+    const id = toNum(row.id);
+    const fromBranch = toStr(row.from_branch_id, "all");
+    const toBranch = toStr(row.to_branch_id, "all");
+    const resolvedBranch = fromBranch !== "all" ? fromBranch : toBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+
+    const fromName = toStr(row.from_account_name, "Rekening Asal");
+    const toName = toStr(row.to_account_name, "Rekening Tujuan");
+    const amount = toNum(row.amount);
+    const transferFee = toNum(row.transfer_fee);
+    const totalDeducted = toNum(row.total_deducted);
+    const note = toNullableStr(row.note);
+    const accountLabel = `${fromName} → ${toName}`;
+
+    const subtitleParts = [transferFee > 0 ? `Biaya admin Rp ${transferFee.toLocaleString("id-ID")}` : "Tanpa biaya admin"];
+    if (note) subtitleParts.push(note);
+
+    logs.push({
+      uid: `transfer-${id}`,
+      id,
+      type: "transfer",
+      typeLabel: "Transfer Kas",
+      reference: toStr(row.reference_no, `TRF-${id}`),
+      title: `Transfer ${fromName} → ${toName}`,
+      subtitle: subtitleParts.join(" • "),
+      amount,
+      fee: transferFee,
+      direction: "neutral",
+      accountLabel,
+      paymentMethod: "Transfer",
+      branchId: resolvedBranch,
+      cashierName: toNullableStr(row.cashier_name),
+      customerName: null,
+      note,
+      isVoided: isVoidedNote(note),
+      createdAt: toStr(row.created_at),
+      transferDetail: {
+        fromAccountName: fromName,
+        toAccountName: toName,
+        amount,
+        transferFee,
+        totalDeducted,
+      },
+    });
+  }
+
+  for (const row of expensesRes.rows) {
+    const id = toNum(row.id);
+    const expBranch = toStr(row.branch_id, "all");
+    const accBranch = toStr(row.account_branch_id, "all");
+    const resolvedBranch = expBranch !== "all" ? expBranch : accBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+
+    const category = toStr(row.category, "Pengeluaran");
+    const description = toNullableStr(row.description);
+    const accountName = toNullableStr(row.account_name);
+    const amount = toNum(row.amount);
+    const voided = isVoidedNote(description);
+
+    const subtitleParts = [category];
+    if (accountName) subtitleParts.push(accountName);
+
+    logs.push({
+      uid: `expense-${id}`,
+      id,
+      type: "expense",
+      typeLabel: "Pengeluaran",
+      reference: `EXP-${id}`,
+      title: description || category,
+      subtitle: subtitleParts.join(" • "),
+      amount,
+      fee: 0,
+      direction: "out",
+      accountLabel: accountName || "Kas Operasional",
+      paymentMethod: accountName || "Kas",
+      branchId: resolvedBranch,
+      cashierName: null,
+      customerName: null,
+      note: description,
+      isVoided: voided,
+      createdAt: toStr(row.created_at),
+      expenseDetail: {
+        category,
+        accountName,
+        date: toStr(row.date),
+      },
+    });
+  }
+
+  logs.sort((a, b) => {
+    const timeDiff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    if (timeDiff !== 0) return timeDiff;
+    return b.id - a.id;
+  });
+
+  return logs;
+}
+
+export const posModule = new Elysia({ prefix: "/pos" })
+  .get("/history", async ({ query }) => {
+    try {
+      if (!isDbConfigured()) {
+        return {
+          success: true,
+          data: {
+            items: [] as TransactionLogItem[],
+            latest: null as TransactionLogItem | null,
+            summary: {
+              totalCount: 0,
+              salesCount: 0,
+              salesTotal: 0,
+              exchangeCount: 0,
+              exchangeVolume: 0,
+              exchangeFeeTotal: 0,
+              transferCount: 0,
+              expenseCount: 0,
+              expenseTotal: 0,
+            },
+          },
+        };
+      }
+
+      const branchId = String(query.branchId || "all");
+      const type = String(query.type || "all");
+      const periodParam = String(query.period || "30d") as
+        | "today"
+        | "yesterday"
+        | "7d"
+        | "30d"
+        | "month"
+        | "all";
+      const limit = Math.min(Math.max(Number(query.limit) || 100, 10), 300);
+
+      const useTimeRange = periodParam !== "all";
+      const range = useTimeRange ? getWibRange(periodParam) : null;
+
+      const [logs, latestPool] = await Promise.all([
+        fetchTransactionLogs({
+          branchId,
+          type,
+          startIso: range?.startIso,
+          endIso: range?.endIso,
+          perTableLimit: limit,
+        }),
+        // Always fetch the single most recent transaction across all time & types for the branch
+        // so the "Transaksi Terakhir" banner always answers "transaksi terakhir kali apa?"
+        fetchTransactionLogs({
+          branchId,
+          type: "all",
+          perTableLimit: 5,
+        }),
+      ]);
+
+      const items = logs.slice(0, limit);
+      const activeItems = items.filter((item) => !item.isVoided);
+
+      const salesItems = activeItems.filter((item) => item.type === "sale");
+      const exchangeItems = activeItems.filter((item) => item.type === "exchange");
+      const transferItems = activeItems.filter((item) => item.type === "transfer");
+      const expenseItems = activeItems.filter((item) => item.type === "expense");
+
+      const latest = latestPool.find((item) => !item.isVoided) || latestPool[0] || null;
+
+      return {
+        success: true,
+        data: {
+          items,
+          latest,
+          summary: {
+            totalCount: activeItems.length,
+            salesCount: salesItems.length,
+            salesTotal: salesItems.reduce((sum, s) => sum + s.amount, 0),
+            exchangeCount: exchangeItems.length,
+            exchangeVolume: exchangeItems.reduce((sum, e) => sum + e.amount, 0),
+            exchangeFeeTotal: exchangeItems.reduce((sum, e) => sum + e.fee, 0),
+            transferCount: transferItems.length,
+            expenseCount: expenseItems.length,
+            expenseTotal: expenseItems.reduce((sum, e) => sum + e.amount, 0),
+          },
+        },
+      };
+    } catch (err) {
+      return { success: false, error: formatDbError(err) };
+    }
+  })
+  .post(
   "/checkout",
-  async ({ body }) => {
+  async ({ body, headers }) => {
     try {
       if (!isDbConfigured()) {
         return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum dikonfigurasi" } };
@@ -21,6 +521,14 @@ export const posModule = new Elysia({ prefix: "/pos" }).post(
       const { customerId, accountId, paymentMethod, payment, items, branchId = "cabang-1" } = body;
       if (!items || items.length === 0) {
         return { success: false, error: { code: "EMPTY_CART", message: "Keranjang belanja kosong" } };
+      }
+
+      let userId: string | null = null;
+      try {
+        const session = await getSession(headers?.authorization);
+        if (session?.userId) userId = session.userId;
+      } catch {
+        // Non-blocking session lookup
       }
 
       const db = await getDb();
@@ -145,10 +653,11 @@ export const posModule = new Elysia({ prefix: "/pos" }).post(
         const now = new Date().toISOString();
 
         const saleInsert = await tx.execute({
-          sql: `INSERT INTO sales (invoice, customer_id, account_id, total, payment, change, payment_method, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT INTO sales (invoice, user_id, customer_id, account_id, total, payment, change, payment_method, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           args: [
             invoice,
+            userId,
             customerId ? Number(customerId) : null,
             Number(accountId),
             totalAmount,

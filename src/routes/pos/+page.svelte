@@ -20,6 +20,7 @@
   import { cart } from "$lib/stores/cart.svelte";
   import { branch } from "$lib/stores/branch.svelte";
   import { auth } from "$lib/stores/auth.svelte";
+  import { ui } from "$lib/stores/ui.svelte";
   import ReceiptModal from "$lib/components/ReceiptModal.svelte";
   import { alertSuccess, alertError, alertWarning } from "$lib/swal";
 
@@ -135,6 +136,7 @@
         cart.clear();
         showPayModal = false;
         showReceiptModal = true;
+        ui.notifyDataChanged();
       } else {
         alertError("Gagal Checkout", res.data?.error?.message || "Kesalahan server");
       }

@@ -19,7 +19,8 @@
     ShieldCheck,
     X,
     Settings,
-    Sparkles
+    Sparkles,
+    History
   } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
@@ -55,6 +56,7 @@
     // 2. Operasional Kasir
     const operationalItems: MenuItem[] = [
       { label: "Kasir POS", href: "/pos", icon: ShoppingCart, badge: "F1" },
+      { label: "Riwayat Transaksi", href: "/history", icon: History },
       { label: "Tukar Saldo & Jasa Agen", href: "/exchanges", icon: ArrowLeftRight },
       { label: "Transfer Kas", href: "/transfers", icon: Send },
       { label: "Pengeluaran", href: "/expenses", icon: ReceiptText },
