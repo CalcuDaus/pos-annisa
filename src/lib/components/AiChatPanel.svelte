@@ -81,6 +81,15 @@
     auth.user ? `pos-ai-${auth.user.id}` : "pos-ai-guest"
   );
 
+  let shortEngineLabel = $derived.by(() => {
+    if (!llmActive) return "AI Lokal";
+    const lower = (engineLabel || "").toLowerCase();
+    if (lower.includes("gemini-3")) return "Gemini 3";
+    if (lower.includes("gemini-2.5")) return "Gemini 2.5";
+    if (lower.includes("gemini")) return "Gemini";
+    return "AI Cloud";
+  });
+
   function authHeaders(): Record<string, string> {
     const token = getStoredToken();
     const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -719,13 +728,14 @@
   <div class="ai-header">
     <div class="ai-header-left">
       <div class="ai-avatar-glow">
-        <Sparkles size={18} />
+        <Sparkles size={17} />
       </div>
       <div class="ai-header-titles">
         <div class="ai-title-row">
-          <h3>Asisten AI Kasir</h3>
-          <span class="engine-pill" class:llm-on={llmActive}>
-            {engineLabel}
+          <h3><span class="title-full">Asisten AI Kasir</span><span class="title-short">Asisten AI</span></h3>
+          <span class="engine-pill" class:llm-on={llmActive} title={engineLabel}>
+            <span class="engine-label-full">{engineLabel}</span>
+            <span class="engine-label-short">{shortEngineLabel}</span>
           </span>
         </div>
         <span class="ai-subtitle">
@@ -743,7 +753,8 @@
         title="Jika aktif, transaksi yang sudah lengkap & lolos validasi anti-selisih langsung disimpan otomatis"
       >
         <Zap size={13} />
-        <span>{autoConfirm ? "Auto-Simpan: ON" : "Konfirmasi 1-Klik"}</span>
+        <span class="mode-label-full">{autoConfirm ? "Auto-Simpan: ON" : "Konfirmasi 1-Klik"}</span>
+        <span class="mode-label-short">{autoConfirm ? "Auto" : "Manual"}</span>
       </button>
 
       <button
@@ -803,52 +814,52 @@
     {:else if messages.length === 0}
       <div class="ai-welcome-box">
         <div class="welcome-badge">
-          <ShieldCheck size={14} /> FULL-WEBSITE AI COPILOT • ANTI-SELISIH RP 0
+          <ShieldCheck size={13} /> Anti-Selisih Rp 0
         </div>
-        <h4>Kelola seluruh POS-Annisa langsung dari chat!</h4>
+        <h4>Catat & kelola lewat chat</h4>
         <p>
-          Bisa input <strong>1 atau banyak data sekaligus</strong> (transaksi, opname saldo, produk, stok, hutang, titipan, cabang, hingga laporan). Jika kurang jelas, AI akan <strong>bertanya & konfirmasi</strong> sebelum menyimpan.
+          Input 1 atau beberapa transaksi, opname saldo, produk, hingga laporan — langsung dari sini.
         </p>
 
         <div class="welcome-examples-grid">
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("catat 2 transaksi: orang beli dana 100rb untung 5rb dana julia, dan pengeluaran makan kasir 20rb dari kas")}
+            onclick={() => sendMessage("orang beli dana 100rb untung 5rb, dana julia")}
           >
-            <span class="ex-tag ex-tag-coral">Multi-Input Sekaligus</span>
-            <strong>"catat 2 transaksi: beli dana 100rb untung 5rb dana julia, dan makan kasir 20rb"</strong>
-            <small>Simulasi saldo berurutan + konfirmasi 1-klik untuk semua item</small>
+            <span class="ex-tag ex-tag-coral">Tukar Saldo</span>
+            <strong>"Beli Dana 100rb untung 5rb"</strong>
+            <small>Catat transaksi & fee otomatis tanpa selisih</small>
           </button>
 
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("lakukan penyesuaian di saldo dana julia, cek saldo saat ini dan bantu opname")}
+            onclick={() => sendMessage("catat 2 transaksi: beli dana 50rb untung 3rb dana julia, dan makan kasir 20rb dari kas")}
           >
-            <span class="ex-tag ex-tag-peach">Opname & Rekening</span>
-            <strong>"sesuaikan saldo dana julia jadi 525434"</strong>
-            <small>Penyesuaian saldo riil + mutasi otomatis tanpa selisih</small>
+            <span class="ex-tag ex-tag-peach">Multi-Input</span>
+            <strong>"Beli Dana 50rb & makan 20rb"</strong>
+            <small>Input beberapa data sekaligus dalam 1 chat</small>
           </button>
 
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("tampilkan daftar produk, stok, dan hutang pelanggan aktif saat ini")}
+            onclick={() => sendMessage("untung bayar listrik 3rb")}
           >
-            <span class="ex-tag ex-tag-green">Produk, Stok & Hutang</span>
-            <strong>"tambah produk / atur stok / catat hutang pelanggan"</strong>
-            <small>Kontrol katalog, pelanggan, hutang & titipan langsung via chat</small>
+            <span class="ex-tag ex-tag-green">Tagihan PPOB</span>
+            <strong>"Untung bayar listrik 3rb"</strong>
+            <small>Catat laba listrik/PDAM tanpa ubah rekening</small>
           </button>
 
           <button
             type="button"
             class="example-card"
-            onclick={() => sendMessage("cek selisih dan saldo semua rekening")}
+            onclick={() => sendMessage("laporan keuangan hari ini dan cek selisih")}
           >
-            <span class="ex-tag ex-tag-amber">Laporan & Audit</span>
-            <strong>"cek selisih dan saldo semua rekening"</strong>
-            <small>Omzet, laba bersih, audit buku mutasi & ekspor WhatsApp/CSV</small>
+            <span class="ex-tag ex-tag-amber">Laporan</span>
+            <strong>"Laporan hari ini & cek selisih"</strong>
+            <small>Omzet, laba bersih & audit semua rekening</small>
           </button>
         </div>
       </div>
@@ -1618,18 +1629,20 @@
 
   <!-- COMPOSER FOOTER -->
   <div class="ai-composer-footer">
-    <div class="quick-prompts-strip">
-      {#each quickPrompts as qp}
-        <button
-          type="button"
-          class="prompt-chip"
-          disabled={isSending}
-          onclick={() => sendMessage(qp.prompt)}
-        >
-          {qp.label}
-        </button>
-      {/each}
-    </div>
+    {#if messages.length > 0}
+      <div class="quick-prompts-strip">
+        {#each quickPrompts as qp}
+          <button
+            type="button"
+            class="prompt-chip"
+            disabled={isSending}
+            onclick={() => sendMessage(qp.prompt)}
+          >
+            {qp.label}
+          </button>
+        {/each}
+      </div>
+    {/if}
 
     <form
       class="composer-form"
@@ -1660,8 +1673,8 @@
         rows="1"
         class="composer-input composer-textarea"
         placeholder={activePendingSlot
-          ? "Jawab klarifikasi di atas atau ketik 'batal'..."
-          : "Ketik 1 atau banyak perintah sekaligus (transaksi, opname saldo, produk, hutang, laporan)..."}
+          ? "Jawab di atas atau ketik 'batal'..."
+          : "Ketik transaksi atau tanya laporan..."}
         disabled={isSending}
         onkeydown={handleComposerKeydown}
         oninput={autoResizeComposer}
@@ -2888,36 +2901,136 @@
     }
   }
 
+  .title-short,
+  .engine-label-short,
+  .mode-label-short {
+    display: none;
+  }
+
   @media (max-width: 640px) {
     .ai-header {
-      padding: 0.65rem 0.75rem;
+      padding: 0.55rem 0.7rem;
+      gap: 0.45rem;
+      flex-wrap: nowrap;
+    }
+
+    .ai-header-left {
+      min-width: 0;
+      flex: 1;
       gap: 0.5rem;
     }
 
     .ai-avatar-glow {
-      width: 32px;
-      height: 32px;
+      width: 30px;
+      height: 30px;
       border-radius: 9px;
+      flex-shrink: 0;
+    }
+
+    .title-full,
+    .engine-label-full,
+    .mode-label-full,
+    .ai-subtitle,
+    .shortcuts-label {
+      display: none;
+    }
+
+    .title-short,
+    .engine-label-short,
+    .mode-label-short {
+      display: inline;
+    }
+
+    .ai-title-row {
+      gap: 0.35rem;
+      flex-wrap: nowrap;
     }
 
     .ai-title-row h3 {
-      font-size: 0.88rem;
+      font-size: 0.86rem;
+      white-space: nowrap;
+    }
+
+    .engine-pill {
+      font-size: 0.63rem;
+      padding: 0.1rem 0.4rem;
+      white-space: nowrap;
     }
 
     .ai-header-actions {
-      width: 100%;
-      justify-content: space-between;
-      padding-top: 0.35rem;
-      border-top: 1px dashed var(--border-subtle);
+      width: auto;
+      justify-content: flex-end;
+      padding-top: 0;
+      border-top: none;
+      gap: 0.3rem;
+      flex-shrink: 0;
+    }
+
+    .mode-toggle-btn {
+      padding: 0.3rem 0.55rem;
+      font-size: 0.7rem;
+      gap: 0.25rem;
+    }
+
+    .icon-action-btn {
+      width: 30px;
+      height: 30px;
     }
 
     .manual-shortcuts-bar {
-      padding: 0.4rem 0.65rem;
+      padding: 0.36rem 0.65rem;
+      gap: 0.35rem;
+    }
+
+    .shortcut-chip {
+      padding: 0.22rem 0.52rem;
+      font-size: 0.7rem;
     }
 
     .ai-messages-area {
-      padding: 0.7rem 0.65rem;
-      gap: 0.7rem;
+      padding: 0.75rem 0.65rem;
+      gap: 0.65rem;
+    }
+
+    .ai-welcome-box {
+      padding: 0.55rem 0.15rem;
+    }
+
+    .welcome-badge {
+      font-size: 0.66rem;
+      padding: 0.2rem 0.55rem;
+      margin-bottom: 0.55rem;
+    }
+
+    .ai-welcome-box h4 {
+      font-size: 1rem;
+      margin-bottom: 0.25rem;
+    }
+
+    .ai-welcome-box p {
+      font-size: 0.76rem;
+      line-height: 1.4;
+      margin-bottom: 0.85rem;
+    }
+
+    .welcome-examples-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+
+    .example-card {
+      padding: 0.62rem 0.65rem;
+      gap: 0.28rem;
+      border-radius: 12px;
+    }
+
+    .example-card strong {
+      font-size: 0.74rem;
+      line-height: 1.3;
+    }
+
+    .example-card small {
+      display: none;
     }
 
     .msg-avatar {
