@@ -35,10 +35,10 @@
   let selectedPeriod = $state<"today" | "7d" | "30d">("30d");
   let selectedCategoryIndex = $state(0);
 
-  // Accounts state (2 cols x 3 rows = 6 per page for clean scanning)
+  // Accounts state (2 cols x 6 rows = 12 per page for clean scanning)
   let accounts = $state<any[]>([]);
   let accountPage = $state(1);
-  const accountsPerPage = 6;
+  const accountsPerPage = 12;
   let accountFilter = $state<"all" | "active">("active");
 
   // Mutations modal state
@@ -1404,7 +1404,12 @@
     line-height: 1.25;
   }
 
-  .quick-tile span {
+  .quick-tile > div {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .quick-tile > div > span {
     display: block;
     font-size: 0.7rem;
     color: var(--text-muted);
@@ -1413,12 +1418,17 @@
   }
 
   .quick-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    display: flex;
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .quick-icon :global(svg) {
+    display: block;
     flex-shrink: 0;
   }
 
@@ -1452,6 +1462,9 @@
   }
 
   @media (max-width: 640px) {
+    .glacier-dashboard {
+      padding-bottom: 4.75rem;
+    }
     .dash-header {
       flex-direction: column;
       align-items: stretch;
@@ -1470,17 +1483,53 @@
       font-size: 1.05rem;
     }
     .accounts-glass-grid {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+    .account-glass-card {
+      padding: 0.58rem 0.6rem;
+      gap: 0.48rem;
+      border-radius: 12px;
+    }
+    .acc-logo-box {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      padding: 3px;
+    }
+    .acc-name {
+      font-size: 0.72rem;
+    }
+    .acc-balance {
+      font-size: 0.78rem;
+    }
+    .account-glass-card :global(.acc-arrow) {
+      display: none;
     }
     .quick-strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.6rem;
     }
     .quick-tile {
-      padding: 0.75rem;
+      padding: 0.72rem 0.75rem;
+      gap: 0.6rem;
+    }
+    .quick-tile:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
+    .quick-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+    }
+    .quick-tile strong {
+      font-size: 0.78rem;
+    }
+    .quick-tile > div > span {
+      font-size: 0.66rem;
     }
     .main-card {
-      padding: 1rem;
+      padding: 0.95rem;
     }
   }
 </style>

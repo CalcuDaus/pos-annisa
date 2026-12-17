@@ -16,6 +16,7 @@
   /* DEFAULT: DARK THEME (Arctic Slate Glacier) */
   --bg-app: #0b1120;
   --bg-surface: rgba(15, 23, 42, 0.74);
+  --bg-navbar: rgba(11, 17, 32, 0.9);
   --bg-card: rgba(17, 25, 40, 0.6);
   --bg-card-hover: rgba(30, 41, 59, 0.72);
   --bg-input: rgba(15, 23, 42, 0.62);
@@ -85,6 +86,7 @@
 
   --bg-app: #edf3f9;
   --bg-surface: rgba(255, 255, 255, 0.78);
+  --bg-navbar: rgba(248, 251, 255, 0.92);
   --bg-card: rgba(255, 255, 255, 0.74);
   --bg-card-hover: rgba(255, 255, 255, 0.92);
   --bg-input: rgba(241, 245, 249, 0.85);
@@ -226,9 +228,9 @@ h6 {
 
 .navbar {
   height: var(--navbar-height);
-  background: var(--bg-surface);
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
+  background: var(--bg-navbar, var(--bg-surface));
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
