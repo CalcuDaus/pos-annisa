@@ -1,18 +1,26 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
-  import { Home, ShoppingCart, Sparkles, PieChart, Menu } from "lucide-svelte";
+  import { Home, History, Sparkles, PieChart, Menu } from "lucide-svelte";
   import { auth } from "$lib/stores/auth.svelte";
   import { ui } from "$lib/stores/ui.svelte";
 
   let pathname = $derived(page.url.pathname);
-  let rekapHref = $derived(auth.isOwner || auth.isAdmin ? "/reports" : "/history");
+  let viewParam = $derived(page.url.searchParams.get("view"));
+  let rekapHref = $derived(auth.isOwner || auth.isAdmin ? "/reports" : "/?view=rekap");
+  let isHomeActive = $derived(pathname === "/" && viewParam !== "rekap" && !ui.isAiDrawerOpen);
+  let isHistoryActive = $derived(pathname === "/history" && !ui.isAiDrawerOpen);
+  let isRekapActive = $derived(
+    ((auth.isOwner || auth.isAdmin) ? pathname === "/reports" : pathname === "/" && viewParam === "rekap") &&
+      !ui.isAiDrawerOpen
+  );
   let isAiActive = $derived(pathname === "/ai-assistant" || ui.isAiDrawerOpen);
 
   function handleNavClick(href: string) {
     ui.closeAiDrawer();
     ui.closeSidebar();
-    if (pathname !== href) {
+    const currentFull = pathname + page.url.search;
+    if (currentFull !== href) {
       goto(href);
     }
   }
@@ -30,11 +38,11 @@
   <button
     type="button"
     class="bnav-item"
-    class:is-active={pathname === "/" && !ui.isAiDrawerOpen}
+    class:is-active={isHomeActive}
     onclick={() => handleNavClick("/")}
   >
     <span class="bnav-icon-wrap">
-      <Home size={20} strokeWidth={pathname === "/" && !ui.isAiDrawerOpen ? 2.4 : 1.9} />
+      <Home size={20} strokeWidth={isHomeActive ? 2.4 : 1.9} />
     </span>
     <span class="bnav-label">Beranda</span>
   </button>
@@ -42,13 +50,13 @@
   <button
     type="button"
     class="bnav-item"
-    class:is-active={pathname === "/pos" && !ui.isAiDrawerOpen}
-    onclick={() => handleNavClick("/pos")}
+    class:is-active={isHistoryActive}
+    onclick={() => handleNavClick("/history")}
   >
     <span class="bnav-icon-wrap">
-      <ShoppingCart size={20} strokeWidth={pathname === "/pos" && !ui.isAiDrawerOpen ? 2.4 : 1.9} />
+      <History size={20} strokeWidth={isHistoryActive ? 2.4 : 1.9} />
     </span>
-    <span class="bnav-label">Kasir</span>
+    <span class="bnav-label">Riwayat</span>
   </button>
 
   <!-- Center Elevated Wondr-Style Primary Action: Chat AI -->
@@ -68,11 +76,11 @@
   <button
     type="button"
     class="bnav-item"
-    class:is-active={(pathname === "/reports" || pathname === "/history") && !ui.isAiDrawerOpen}
+    class:is-active={isRekapActive}
     onclick={() => handleNavClick(rekapHref)}
   >
     <span class="bnav-icon-wrap">
-      <PieChart size={20} strokeWidth={(pathname === "/reports" || pathname === "/history") && !ui.isAiDrawerOpen ? 2.4 : 1.9} />
+      <PieChart size={20} strokeWidth={isRekapActive ? 2.4 : 1.9} />
     </span>
     <span class="bnav-label">Rekap</span>
   </button>

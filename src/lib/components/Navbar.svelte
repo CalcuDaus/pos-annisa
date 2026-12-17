@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
-  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu, Sparkles, ReceiptText } from "lucide-svelte";
+  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Menu, Sparkles } from "lucide-svelte";
   import { api } from "$lib/api";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import { auth } from "$lib/stores/auth.svelte";
@@ -101,16 +101,6 @@
 
   <!-- Right: Metrics & User Profile & Actions -->
   <div class="navbar-right">
-    <!-- Quick Riwayat / Bukti Transaksi (Wondr-style top-right icon on mobile) -->
-    <a
-      href="/history"
-      class="mobile-history-btn"
-      title="Bukti & Riwayat Transaksi"
-      aria-label="Riwayat Transaksi"
-    >
-      <ReceiptText size={16} />
-    </a>
-
     <!-- Quick AI Chat Button (Desktop/Tablet) -->
     <button
       type="button"
@@ -531,37 +521,13 @@
     }
   }
 
-  .mobile-history-btn {
-    display: none;
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-main);
-    align-items: center;
-    justify-content: center;
-    text-decoration: none;
-    flex-shrink: 0;
-    transition: all 0.15s ease;
-  }
-
-  .mobile-history-btn:hover {
-    border-color: var(--primary);
-    color: var(--primary);
-  }
-
-  /* Portrait & Mobile Phones (<= 768px — clean Wondr/Jago top bar, bottom nav holds menu & AI) */
+  /* Portrait & Mobile Phones (<= 768px — clean Wondr/Jago top bar, bottom nav holds menu, Riwayat & AI) */
   @media (max-width: 768px) {
     .sidebar-toggle-btn,
     .ai-nav-btn,
     .balance-card,
     .user-pill {
       display: none !important;
-    }
-
-    .mobile-history-btn {
-      display: inline-flex;
     }
 
     .navbar-left {
@@ -580,7 +546,7 @@
 
     .branch-card-control, .branch-card-locked {
       flex: 0 1 auto;
-      max-width: 230px;
+      max-width: 245px;
       padding: 0.28rem 0.65rem;
       height: 38px;
       border-radius: 999px;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { page } from "$app/state";
   import {
     Wallet,
     PiggyBank,
@@ -45,6 +46,7 @@
 
   // Mobile fintech mode switcher (Wondr-inspired: Beranda | Rekap | Rekening)
   let mobileView = $state<"home" | "rekap" | "rekening">("home");
+  let mobileSelectedSliceIdx = $state<number | null>(null);
   let hideBalances = $state(false);
 
   // Accounts state (2 cols x 6 rows = 12 per page)
@@ -134,6 +136,8 @@
       todayCount: number;
       todayPpobFee?: number;
       monthFee: number;
+      periodFee?: number;
+      periodCount?: number;
     };
     dailyAverage: number;
     breakdown: {
@@ -218,12 +222,13 @@
   });
 
   // Mobile Wondr-style bold thick donut geometry
-  const M_DONUT_RADIUS = 66;
+  const M_DONUT_RADIUS = 68;
   const M_DONUT_CIRC = 2 * Math.PI * M_DONUT_RADIUS;
   let mobileDonutSlices = $derived.by(() => {
     if (totalBreakdownAmount === 0) return [];
     let offset = 0;
     return currentBreakdown
+      .map((item, idx) => ({ ...item, origIdx: idx }))
       .filter((item) => item.pct > 0)
       .map((item) => {
         const len = (item.pct / 100) * M_DONUT_CIRC;
@@ -234,6 +239,24 @@
         return { ...item, dashArray, dashOffset };
       });
   });
+
+  let mobileActiveSlice = $derived(
+    mobileSelectedSliceIdx !== null && currentBreakdown[mobileSelectedSliceIdx]
+      ? currentBreakdown[mobileSelectedSliceIdx]
+      : null
+  );
+
+  let activePeriodProfit = $derived(
+    selectedPeriod === "today"
+      ? Number(dashboardSummary.todayProfit || 0)
+      : Number(dashboardSummary.totalProfit || 0)
+  );
+
+  let activePeriodFee = $derived(
+    selectedPeriod === "today"
+      ? Number(dashboardSummary.financialServiceFee?.todayFee || 0)
+      : Number(dashboardSummary.financialServiceFee?.periodFee ?? dashboardSummary.financialServiceFee?.todayFee ?? 0)
+  );
 
   let activePeriodLabel = $derived(
     periodOptions.find((p) => p.id === selectedPeriod)?.label || "30 Hari"
@@ -282,6 +305,17 @@
     const _p = selectedPeriod;
     const _v = ui.dataVersion;
     loadData();
+  });
+
+  // Sync ?view=rekap | ?view=rekening from URL (e.g. bottom nav Rekap for Kasir)
+  $effect(() => {
+    const v = page.url.searchParams.get("view");
+    if (v === "rekap" || v === "rekening") {
+      mobileView = v;
+    } else if (v === null && page.url.pathname === "/") {
+      // Allow switching back to home when tapping Beranda from /?view=rekap
+      mobileView = "home";
+    }
   });
 
   async function openMutations(acc: any) {
@@ -541,10 +575,15 @@
       <!-- Teal-Glacier Hero Header -->
       <div class="m-rekap-banner">
         <div class="m-rekap-banner-top">
-          <h2>Rekap keuanganmu</h2>
-          <a href="/reports" class="m-rekap-gear" aria-label="Buka Laporan Lengkap" title="Buka Laporan Lengkap">
-            <SlidersHorizontal size={16} />
-          </a>
+          <div>
+            <h2>Rekap keuanganmu</h2>
+            <span class="m-rekap-banner-sub">Ringkasan arus kas & laba</span>
+          </div>
+          {#if auth.isOwner || auth.isAdmin}
+            <a href="/reports" class="m-rekap-gear" aria-label="Buka Audit Lengkap" title="Audit Lengkap">
+              <SlidersHorizontal size={16} />
+            </a>
+          {/if}
         </div>
 
         <div class="m-rekap-period-row">
@@ -553,20 +592,27 @@
               type="button"
               class="m-rekap-period-pill"
               class:is-active={selectedPeriod === opt.id}
-              onclick={() => (selectedPeriod = opt.id)}
+              onclick={() => {
+                selectedPeriod = opt.id;
+                mobileSelectedSliceIdx = null;
+              }}
             >
               {opt.label}
             </button>
           {/each}
         </div>
 
-        <div class="m-rekap-scope-chip">
+        <button
+          type="button"
+          class="m-rekap-scope-chip"
+          onclick={() => (mobileView = "rekening")}
+        >
           <span>{branch.activeBranchId === "all" ? "Semua Cabang" : branch.activeBranchName} • {activeAccountsCount} rekening</span>
           <ChevronRight size={15} />
-        </div>
+        </button>
       </div>
 
-      <!-- Floating Pemasukan / Pengeluaran / Selisih Summary Card -->
+      <!-- Floating Solid Surface Pemasukan / Pengeluaran / Selisih Summary Card -->
       <div class="m-rekap-float-card">
         <div class="m-rekap-two-col">
           <div class="m-rekap-metric">
@@ -581,10 +627,24 @@
         </div>
 
         <div class="m-rekap-selisih">
-          <span>Surplus / Selisih</span>
+          <span>Surplus / Selisih ({activePeriodLabel})</span>
           <strong class="font-mono {dashboardSummary.surplus >= 0 ? 'text-success' : 'text-danger'}">
             {displayRp(dashboardSummary.surplus, true)}
           </strong>
+        </div>
+      </div>
+
+      <!-- Compact 2-Col Profit Strip: Laba Bersih & Fee Layanan -->
+      <div class="m-rekap-profit-grid">
+        <div class="m-rekap-profit-card">
+          <span class="m-rp-lbl">Laba Bersih</span>
+          <strong class="m-rp-val font-mono text-success">{displayRp(activePeriodProfit, true)}</strong>
+          <small>POS + Fee + PPOB</small>
+        </div>
+        <div class="m-rekap-profit-card">
+          <span class="m-rp-lbl">Fee & PPOB</span>
+          <strong class="m-rp-val font-mono text-primary">{displayRp(activePeriodFee, true)}</strong>
+          <small>Bln: {displayRp(dashboardSummary.financialServiceFee?.monthFee || 0, true)}</small>
         </div>
       </div>
 
@@ -597,6 +657,7 @@
           onclick={() => {
             activeTab = "income";
             selectedCategoryIndex = 0;
+            mobileSelectedSliceIdx = null;
           }}
         >
           Pemasukan
@@ -608,44 +669,53 @@
           onclick={() => {
             activeTab = "outcome";
             selectedCategoryIndex = 0;
+            mobileSelectedSliceIdx = null;
           }}
         >
           Pengeluaran
         </button>
       </div>
 
-      <!-- Rincian Kategori: Bold Wondr Donut + Clean Divider List -->
+      <!-- Rincian Kategori: Bold Wondr Donut + Interactive Clean Divider List -->
       <div class="m-rekap-body">
-        <h3 class="m-rekap-sec-title">Rincian kategori</h3>
+        <div class="m-rekap-body-head">
+          <h3 class="m-rekap-sec-title">Rincian kategori</h3>
+          <span class="m-rekap-period-tag">{activePeriodLabel}</span>
+        </div>
 
         <div class="m-wondr-donut-box">
-          <svg class="m-wondr-donut-svg" viewBox="0 0 180 180" aria-label="Grafik kategori keuangan">
+          <svg class="m-wondr-donut-svg" viewBox="0 0 184 184" aria-label="Grafik kategori keuangan">
             <circle
-              cx="90"
-              cy="90"
+              cx="92"
+              cy="92"
               r={M_DONUT_RADIUS}
               fill="none"
               stroke="var(--border-subtle)"
-              stroke-width="30"
+              stroke-width="26"
             />
-            <g transform="rotate(-90 90 90)">
+            <g transform="rotate(-90 92 92)">
               {#each mobileDonutSlices as slice}
                 <circle
-                  cx="90"
-                  cy="90"
+                  cx="92"
+                  cy="92"
                   r={M_DONUT_RADIUS}
                   fill="none"
                   stroke={slice.color}
-                  stroke-width="30"
+                  stroke-width={mobileSelectedSliceIdx === slice.origIdx ? "31" : "26"}
                   stroke-dasharray={slice.dashArray}
                   stroke-dashoffset={slice.dashOffset}
+                  class="m-donut-arc"
                 />
               {/each}
             </g>
           </svg>
           <div class="m-wondr-donut-center">
-            <span>{activeTab === "income" ? "Masuk" : "Keluar"}</span>
-            <strong class="font-mono">{displayRp(totalBreakdownAmount)}</strong>
+            <span>
+              {mobileActiveSlice ? `${mobileActiveSlice.pct}%` : activeTab === "income" ? "Total Masuk" : "Total Keluar"}
+            </span>
+            <strong class="font-mono">
+              {displayRp(mobileActiveSlice ? mobileActiveSlice.amount : totalBreakdownAmount)}
+            </strong>
           </div>
         </div>
 
@@ -655,25 +725,33 @@
               Belum ada mutasi {activeTab === "income" ? "pemasukan" : "pengeluaran"} pada periode ini.
             </div>
           {:else}
-            {#each currentBreakdown as item}
-              <div class="m-cat-row">
+            {#each currentBreakdown as item, idx}
+              <button
+                type="button"
+                class="m-cat-row"
+                class:is-selected={mobileSelectedSliceIdx === idx}
+                onclick={() => (mobileSelectedSliceIdx = mobileSelectedSliceIdx === idx ? null : idx)}
+              >
                 <span class="m-cat-icon" style="background: {item.color}22; color: {item.color};">
                   <item.icon size={18} />
                 </span>
                 <div class="m-cat-info">
                   <span class="m-cat-name">{item.name}</span>
                   <strong class="m-cat-amt font-mono">{displayRp(item.amount)}</strong>
-                  <small>Periode {activePeriodLabel}</small>
                 </div>
-                <div class="m-cat-right font-mono">
-                  <span>{item.pct}%</span>
-                  <ChevronRight size={15} />
-                </div>
-              </div>
+                <span class="m-cat-right font-mono">{item.pct}%</span>
+              </button>
             {/each}
           {/if}
         </div>
       </div>
+
+      {#if auth.isOwner || auth.isAdmin}
+        <a href="/reports" class="m-rekap-audit-cta">
+          <span>Buka Audit & Rekonsiliasi Lengkap</span>
+          <ChevronRight size={16} />
+        </a>
+      {/if}
     </section>
 
   <!-- TAB 3: REKENING (Full 2-Column All-Accounts Grid) -->
@@ -1753,93 +1831,111 @@
 
   .m-rekap-banner {
     border-radius: 22px;
-    padding: 1.05rem 1.05rem 2.2rem 1.05rem;
-    background: linear-gradient(135deg, #0d9488 0%, #0ea5e9 100%);
+    padding: 1.05rem 1.05rem 2.6rem 1.05rem;
+    background: linear-gradient(135deg, #0d9488 0%, #0284c7 65%, #38bdf8 100%);
     color: #ffffff;
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.78rem;
+    box-shadow: 0 12px 26px -10px rgba(2, 132, 199, 0.35);
   }
 
   .m-rekap-banner-top {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
+    gap: 0.5rem;
   }
 
   .m-rekap-banner-top h2 {
-    font-size: 1.08rem;
+    font-size: 1.1rem;
     font-weight: 800;
     color: #ffffff;
+    line-height: 1.2;
+  }
+
+  .m-rekap-banner-sub {
+    font-size: 0.7rem;
+    color: rgba(255, 255, 255, 0.84);
+    font-weight: 500;
   }
 
   .m-rekap-gear {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
     background: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.24);
     color: #ffffff;
     display: flex;
     align-items: center;
     justify-content: center;
     text-decoration: none;
+    flex-shrink: 0;
   }
 
   .m-rekap-period-row {
     display: flex;
     justify-content: center;
-    gap: 0.35rem;
+    gap: 0.38rem;
   }
 
   .m-rekap-period-pill {
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    background: rgba(255, 255, 255, 0.12);
-    color: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.32);
+    background: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.94);
     font-family: var(--font-sans);
-    font-size: 0.72rem;
+    font-size: 0.74rem;
     font-weight: 700;
-    padding: 0.3rem 0.75rem;
+    padding: 0.34rem 0.85rem;
     border-radius: 999px;
     cursor: pointer;
+    transition: all 0.16s ease;
   }
 
   .m-rekap-period-pill.is-active {
     background: #ffffff;
     color: #0f172a;
     border-color: #ffffff;
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
   }
 
   .m-rekap-scope-chip {
+    width: 100%;
+    border: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 0.65rem 0.9rem;
     border-radius: 13px;
-    background: rgba(255, 255, 255, 0.94);
+    background: rgba(255, 255, 255, 0.95);
     color: #0f172a;
+    font-family: var(--font-sans);
     font-size: 0.8rem;
     font-weight: 700;
+    cursor: pointer;
+    text-align: left;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
   }
 
   .m-rekap-float-card {
-    margin-top: -1.85rem;
-    margin-left: 0.35rem;
-    margin-right: 0.35rem;
-    padding: 1rem;
+    margin: -2.4rem 0.4rem 0 0.4rem;
+    padding: 1rem 0.95rem;
     border-radius: 18px;
-    background: var(--bg-card);
-    backdrop-filter: var(--glass-blur);
+    background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-raised);
+    box-shadow: 0 10px 26px -8px rgba(15, 23, 42, 0.14);
     display: flex;
     flex-direction: column;
     gap: 0.85rem;
+    position: relative;
+    z-index: 2;
   }
 
   .m-rekap-two-col {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.45rem;
   }
 
   .m-rekap-metric {
@@ -1849,13 +1945,13 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    gap: 0.2rem;
+    gap: 0.22rem;
   }
 
   .m-metric-lbl {
     display: inline-flex;
     align-items: center;
-    gap: 0.32rem;
+    gap: 0.3rem;
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--text-muted);
@@ -1865,6 +1961,7 @@
     width: 8px;
     height: 8px;
     border-radius: 3px;
+    flex-shrink: 0;
   }
 
   .dot-in {
@@ -1876,41 +1973,88 @@
   }
 
   .m-rekap-metric strong {
-    font-size: 0.94rem;
+    font-size: clamp(0.82rem, 3.8vw, 0.98rem);
     font-weight: 800;
     color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
   }
 
   .m-rekap-vdiv {
     width: 1px;
-    height: 34px;
+    height: 36px;
     background: var(--border-subtle);
+    flex-shrink: 0;
   }
 
   .m-rekap-selisih {
     border-top: 1px solid var(--border-subtle);
-    padding-top: 0.7rem;
+    padding-top: 0.72rem;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.15rem;
+    gap: 0.14rem;
   }
 
   .m-rekap-selisih span {
-    font-size: 0.74rem;
+    font-size: 0.73rem;
     color: var(--text-muted);
     font-weight: 600;
   }
 
   .m-rekap-selisih strong {
-    font-size: 1.15rem;
+    font-size: clamp(1.05rem, 4.6vw, 1.24rem);
     font-weight: 800;
+    letter-spacing: -0.015em;
+  }
+
+  .m-rekap-profit-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .m-rekap-profit-card {
+    padding: 0.8rem 0.85rem;
+    border-radius: 16px;
+    background: var(--bg-card);
+    backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    min-width: 0;
+  }
+
+  .m-rp-lbl {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+
+  .m-rp-val {
+    font-size: clamp(0.86rem, 3.9vw, 1.02rem);
+    font-weight: 800;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .m-rekap-profit-card small {
+    font-size: 0.65rem;
+    color: var(--text-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .m-rekap-toggle {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    padding: 0.25rem;
+    padding: 0.24rem;
     border-radius: 999px;
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
@@ -1921,24 +2065,25 @@
     background: transparent;
     color: var(--text-muted);
     font-family: var(--font-sans);
-    font-size: 0.84rem;
+    font-size: 0.82rem;
     font-weight: 700;
-    padding: 0.58rem;
+    padding: 0.54rem;
     border-radius: 999px;
     cursor: pointer;
     transition: all 0.18s ease;
   }
 
   .m-rekap-toggle-btn.is-active {
-    background: var(--primary-gradient);
-    color: #ffffff;
-    box-shadow: 0 3px 10px rgba(14, 165, 233, 0.25);
+    background: var(--bg-surface);
+    color: var(--primary);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
   }
 
   .m-rekap-body {
     padding: 1rem;
     border-radius: 20px;
     background: var(--bg-card);
+    backdrop-filter: var(--glass-blur);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-raised);
     display: flex;
@@ -1946,17 +2091,33 @@
     gap: 0.85rem;
   }
 
+  .m-rekap-body-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
   .m-rekap-sec-title {
-    font-size: 0.98rem;
+    font-size: 0.96rem;
     font-weight: 800;
     color: var(--text-main);
   }
 
+  .m-rekap-period-tag {
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--primary);
+  }
+
   .m-wondr-donut-box {
     position: relative;
-    width: 190px;
-    height: 190px;
-    margin: 0.2rem auto;
+    width: 184px;
+    height: 184px;
+    margin: 0.15rem auto;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1965,30 +2126,42 @@
   .m-wondr-donut-svg {
     width: 100%;
     height: 100%;
+    overflow: visible;
+  }
+
+  .m-donut-arc {
+    transition: stroke-width 0.18s ease;
   }
 
   .m-wondr-donut-center {
     position: absolute;
-    inset: 38px;
+    inset: 34px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     text-align: center;
+    pointer-events: none;
+    padding: 0 0.2rem;
   }
 
   .m-wondr-donut-center span {
     font-size: 0.66rem;
     color: var(--text-muted);
-    font-weight: 600;
+    font-weight: 700;
     text-transform: uppercase;
+    letter-spacing: 0.03em;
   }
 
   .m-wondr-donut-center strong {
-    font-size: 0.86rem;
+    font-size: 0.82rem;
     font-weight: 800;
     color: var(--text-main);
-    margin-top: 0.1rem;
+    margin-top: 0.12rem;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .m-cat-list {
@@ -1997,16 +2170,27 @@
   }
 
   .m-cat-row {
+    width: 100%;
+    border: none;
+    background: transparent;
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding: 0.85rem 0;
+    padding: 0.78rem 0.35rem;
     border-bottom: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    cursor: pointer;
+    text-align: left;
+    font-family: var(--font-sans);
+    transition: background-color 0.15s ease;
   }
 
   .m-cat-row:last-child {
     border-bottom: none;
-    padding-bottom: 0.2rem;
+  }
+
+  .m-cat-row.is-selected {
+    background: rgba(56, 189, 248, 0.1);
   }
 
   .m-cat-icon {
@@ -2028,30 +2212,39 @@
   }
 
   .m-cat-name {
-    font-size: 0.82rem;
+    font-size: 0.78rem;
     color: var(--text-muted);
     font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .m-cat-amt {
-    font-size: 0.96rem;
+    font-size: 0.92rem;
     font-weight: 800;
     color: var(--text-main);
-  }
-
-  .m-cat-info small {
-    font-size: 0.68rem;
-    color: var(--text-subtle);
   }
 
   .m-cat-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
     font-size: 0.84rem;
     font-weight: 800;
-    color: var(--text-main);
+    color: var(--primary);
     flex-shrink: 0;
+  }
+
+  .m-rekap-audit-cta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.85rem 1rem;
+    border-radius: 16px;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: var(--primary);
+    font-size: 0.82rem;
+    font-weight: 800;
+    text-decoration: none;
   }
 
   .m-rekening-top {
