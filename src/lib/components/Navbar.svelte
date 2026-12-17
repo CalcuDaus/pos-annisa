@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
-  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu, Sparkles } from "lucide-svelte";
+  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Building2, User as UserIcon, Menu, Sparkles, ReceiptText } from "lucide-svelte";
   import { api } from "$lib/api";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import { auth } from "$lib/stores/auth.svelte";
@@ -101,7 +101,17 @@
 
   <!-- Right: Metrics & User Profile & Actions -->
   <div class="navbar-right">
-    <!-- Quick AI Chat Button (Always visible in Navbar, highlights when in AI mode) -->
+    <!-- Quick Riwayat / Bukti Transaksi (Wondr-style top-right icon on mobile) -->
+    <a
+      href="/history"
+      class="mobile-history-btn"
+      title="Bukti & Riwayat Transaksi"
+      aria-label="Riwayat Transaksi"
+    >
+      <ReceiptText size={16} />
+    </a>
+
+    <!-- Quick AI Chat Button (Desktop/Tablet) -->
     <button
       type="button"
       class="ai-nav-btn"
@@ -521,54 +531,72 @@
     }
   }
 
-  /* Portrait Phones (360px - 640px, e.g. iPhone 16 Pro 402x874) */
-  @media (max-width: 640px) {
+  .mobile-history-btn {
+    display: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+  }
+
+  .mobile-history-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+
+  /* Portrait & Mobile Phones (<= 768px — clean Wondr/Jago top bar, bottom nav holds menu & AI) */
+  @media (max-width: 768px) {
+    .sidebar-toggle-btn,
+    .ai-nav-btn,
+    .balance-card,
+    .user-pill {
+      display: none !important;
+    }
+
+    .mobile-history-btn {
+      display: inline-flex;
+    }
+
     .navbar-left {
-      gap: 0.38rem;
+      gap: 0.45rem;
     }
 
     .navbar-right {
-      gap: 0.35rem;
+      gap: 0.4rem;
     }
 
-    .sidebar-toggle-btn {
-      width: 34px;
-      height: 34px;
-    }
-
-    .branch-icon-box, .user-pill {
-      display: none;
+    .branch-icon-box {
+      display: flex;
+      width: 26px;
+      height: 26px;
     }
 
     .branch-card-control, .branch-card-locked {
-      flex: 1 1 auto;
-      max-width: 165px;
-      padding: 0.28rem 0.5rem;
-      height: 34px;
+      flex: 0 1 auto;
+      max-width: 230px;
+      padding: 0.28rem 0.65rem;
+      height: 38px;
+      border-radius: 999px;
+      box-shadow: none;
     }
 
     .branch-dropdown, .branch-name-text {
-      font-size: 0.74rem;
+      font-size: 0.8rem;
+      font-weight: 700;
     }
 
-    .balance-card {
-      height: 34px;
-      padding: 0 0.55rem;
-      gap: 0.3rem;
-    }
-
-    :global(.balance-icon) {
-      display: none;
-    }
-
-    .balance-amount {
-      font-size: 0.76rem;
-    }
-
-    .ai-nav-btn, .logout-btn {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
+    .logout-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      box-shadow: none;
     }
   }
 </style>

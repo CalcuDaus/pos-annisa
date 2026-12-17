@@ -23,9 +23,17 @@
     Store,
     Globe,
     BarChart3,
-    Sparkles
+    Sparkles,
+    Eye,
+    EyeOff,
+    Zap,
+    Package,
+    History,
+    LayoutGrid,
+    SlidersHorizontal
   } from "lucide-svelte";
   import { api } from "$lib/api";
+  import { auth } from "$lib/stores/auth.svelte";
   import { branch } from "$lib/stores/branch.svelte";
   import { ui } from "$lib/stores/ui.svelte";
 
@@ -35,7 +43,11 @@
   let selectedPeriod = $state<"today" | "7d" | "30d">("30d");
   let selectedCategoryIndex = $state(0);
 
-  // Accounts state (2 cols x 6 rows = 12 per page for clean scanning)
+  // Mobile fintech mode switcher (Wondr-inspired: Beranda | Rekap | Rekening)
+  let mobileView = $state<"home" | "rekap" | "rekening">("home");
+  let hideBalances = $state(false);
+
+  // Accounts state (2 cols x 6 rows = 12 per page)
   let accounts = $state<any[]>([]);
   let accountPage = $state(1);
   const accountsPerPage = 12;
@@ -53,9 +65,14 @@
     { id: "30d", label: "30 Hari" },
   ];
 
-  // Glacier cool chart palette (fallback if API returns legacy colors)
-  const glacierIncomePalette = ["#38bdf8", "#2dd4bf", "#818cf8", "#64748b"];
-  const glacierOutcomePalette = ["#fb7185", "#38bdf8", "#818cf8", "#64748b"];
+  // Calm Glacier Fintech chart palette (Teal, Sky, Periwinkle, Mint/Slate)
+  const glacierIncomePalette = ["#38bdf8", "#2dd4bf", "#818cf8", "#94a3b8"];
+  const glacierOutcomePalette = ["#fb7185", "#2dd4bf", "#818cf8", "#94a3b8"];
+
+  let firstName = $derived.by(() => {
+    const raw = (auth.user?.name || "Kasir").trim();
+    return raw.split(/\s+/)[0] || "Kasir";
+  });
 
   function formatRp(val: number) {
     return new Intl.NumberFormat("id-ID", {
@@ -63,6 +80,15 @@
       currency: "IDR",
       maximumFractionDigits: 0,
     }).format(val || 0);
+  }
+
+  function displayRp(val: number, signed = false): string {
+    if (hideBalances) return "Rp •••••••";
+    const formatted = formatRp(Math.abs(val || 0));
+    if (!signed) return val < 0 ? `-${formatted}` : formatted;
+    if ((val || 0) > 0) return `+${formatted}`;
+    if ((val || 0) < 0) return `-${formatted}`;
+    return formatted;
   }
 
   function getAccountType(name: string): { label: string; color: string; icon: any } {
@@ -87,6 +113,7 @@
   let paginatedAccounts = $derived(
     filteredAccounts.slice((safeAccountPage - 1) * accountsPerPage, safeAccountPage * accountsPerPage)
   );
+  let previewAccounts = $derived(accounts.filter((a) => a.is_active).slice(0, 6));
   let totalBalance = $derived(
     accounts.filter((a) => a.is_active).reduce((sum, a) => sum + Number(a.balance || 0), 0)
   );
@@ -130,13 +157,13 @@
         { id: "inc-1", name: "Penjualan Toko (Ritel)", pct: 0, amount: 0, color: "#38bdf8" },
         { id: "inc-2", name: "Volume Tukar Saldo", pct: 0, amount: 0, color: "#2dd4bf" },
         { id: "inc-3", name: "Laba Fee Jasa & PPOB", pct: 0, amount: 0, color: "#818cf8" },
-        { id: "inc-4", name: "Pemasukan Lainnya", pct: 0, amount: 0, color: "#64748b" },
+        { id: "inc-4", name: "Pemasukan Lainnya", pct: 0, amount: 0, color: "#94a3b8" },
       ],
       outcome: [
         { id: "out-1", name: "Belanja Stok Produk", pct: 0, amount: 0, color: "#fb7185" },
-        { id: "out-2", name: "Operasional & Utilitas", pct: 0, amount: 0, color: "#38bdf8" },
+        { id: "out-2", name: "Operasional & Utilitas", pct: 0, amount: 0, color: "#2dd4bf" },
         { id: "out-3", name: "Biaya Transfer & Admin", pct: 0, amount: 0, color: "#818cf8" },
-        { id: "out-4", name: "Pengeluaran Kasir Lainnya", pct: 0, amount: 0, color: "#64748b" },
+        { id: "out-4", name: "Pengeluaran Kasir Lainnya", pct: 0, amount: 0, color: "#94a3b8" },
       ],
     },
     branchBreakdown: [],
@@ -170,7 +197,7 @@
     currentBreakdown.reduce((s, i) => s + Number(i.amount || 0), 0)
   );
 
-  // Minimalist thin-ring SVG Donut geometry
+  // Desktop thin-ring donut geometry
   const DONUT_RADIUS = 72;
   const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
   const DONUT_GAP = 4;
@@ -186,11 +213,25 @@
         const dashArray = `${activeLength} ${DONUT_CIRCUMFERENCE - activeLength}`;
         const dashOffset = -currentOffset;
         currentOffset += sliceLength;
-        return {
-          ...item,
-          dashArray,
-          dashOffset,
-        };
+        return { ...item, dashArray, dashOffset };
+      });
+  });
+
+  // Mobile Wondr-style bold thick donut geometry
+  const M_DONUT_RADIUS = 66;
+  const M_DONUT_CIRC = 2 * Math.PI * M_DONUT_RADIUS;
+  let mobileDonutSlices = $derived.by(() => {
+    if (totalBreakdownAmount === 0) return [];
+    let offset = 0;
+    return currentBreakdown
+      .filter((item) => item.pct > 0)
+      .map((item) => {
+        const len = (item.pct / 100) * M_DONUT_CIRC;
+        const activeLen = Math.max(0, len - 2.5);
+        const dashArray = `${activeLen} ${M_DONUT_CIRC - activeLen}`;
+        const dashOffset = -offset;
+        offset += len;
+        return { ...item, dashArray, dashOffset };
       });
   });
 
@@ -266,7 +307,477 @@
   });
 </script>
 
-<div class="glacier-dashboard">
+<!-- ========================================================================= -->
+<!-- MOBILE FINTECH EXPERIENCE (<= 768px — Wondr x Bank Jago in Glacier Theme) -->
+<!-- ========================================================================= -->
+<div class="mobile-fintech-shell">
+  <!-- Greeting Row (Wondr Style) -->
+  <div class="m-greeting-row">
+    <div class="m-greeting-left">
+      <div class="m-user-avatar">{firstName.slice(0, 2).toUpperCase()}</div>
+      <div>
+        <h1 class="m-greeting-title">Hi, {firstName}!</h1>
+        <span class="m-greeting-sub">
+          {branch.activeBranchId === "all" ? "Semua Cabang" : branch.activeBranchName}
+        </span>
+      </div>
+    </div>
+
+    <div class="m-greeting-actions">
+      <button
+        type="button"
+        class="m-circle-btn"
+        onclick={() => (hideBalances = !hideBalances)}
+        title={hideBalances ? "Tampilkan saldo" : "Sembunyikan saldo"}
+        aria-label={hideBalances ? "Tampilkan saldo" : "Sembunyikan saldo"}
+      >
+        {#if hideBalances}
+          <EyeOff size={16} />
+        {:else}
+          <Eye size={16} />
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="m-circle-btn"
+        onclick={loadData}
+        title="Segarkan data"
+        aria-label="Segarkan data"
+      >
+        <RefreshCw size={16} class={loading ? "spin-slow" : ""} />
+      </button>
+    </div>
+  </div>
+
+  <!-- Wondr 3-Segment Mode Switcher: Beranda | Rekap | Rekening -->
+  <div class="m-mode-pillbar" role="tablist" aria-label="Mode Tampilan Dashboard">
+    <button
+      type="button"
+      class="m-mode-btn"
+      class:is-active={mobileView === "home"}
+      onclick={() => (mobileView = "home")}
+    >
+      Beranda
+    </button>
+    <button
+      type="button"
+      class="m-mode-btn"
+      class:is-active={mobileView === "rekap"}
+      onclick={() => (mobileView = "rekap")}
+    >
+      Rekap
+    </button>
+    <button
+      type="button"
+      class="m-mode-btn"
+      class:is-active={mobileView === "rekening"}
+      onclick={() => (mobileView = "rekening")}
+    >
+      Rekening
+    </button>
+  </div>
+
+  <!-- TAB 1: BERANDA (Wondr Home + Bank Jago Shortcuts) -->
+  {#if mobileView === "home"}
+    <!-- Hero Balance Card (Calm Glacier Teal-Sky Gradient, Privacy Eye Toggle) -->
+    <section class="m-hero-card">
+      <div class="m-hero-top">
+        <span class="m-hero-label">Total Saldo Aktif</span>
+        <span class="m-hero-chip">{activeAccountsCount} Akun</span>
+      </div>
+
+      <div class="m-hero-balance-row">
+        <strong class="m-hero-balance font-mono">{displayRp(totalBalance)}</strong>
+        <button
+          type="button"
+          class="m-hero-eye"
+          onclick={() => (hideBalances = !hideBalances)}
+          aria-label="Toggle privasi saldo"
+        >
+          {#if hideBalances}
+            <EyeOff size={17} />
+          {:else}
+            <Eye size={17} />
+          {/if}
+        </button>
+      </div>
+
+      <div class="m-hero-stats-row">
+        <div class="m-hero-stat">
+          <span>Laba Hari Ini</span>
+          <strong class="font-mono">{displayRp(dashboardSummary.todayProfit || 0, true)}</strong>
+        </div>
+        <div class="m-hero-divider"></div>
+        <div class="m-hero-stat">
+          <span>Fee Agen & PPOB</span>
+          <strong class="font-mono">{displayRp(dashboardSummary.financialServiceFee?.todayFee || 0, true)}</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Wondr 4x2 Squircle Feature Grid ("Fitur pilihan kamu") -->
+    <section class="m-section">
+      <div class="m-sec-head">
+        <h2>Fitur pilihan kamu</h2>
+        <button type="button" class="m-sec-link" onclick={() => ui.toggleSidebar()}>
+          Semua
+        </button>
+      </div>
+
+      <div class="m-squircle-grid">
+        <a href="/pos" class="m-squircle-item">
+          <span class="m-squircle sq-sky"><ShoppingCart size={21} /></span>
+          <span class="m-sq-label">Kasir POS</span>
+        </a>
+
+        <a href="/exchanges" class="m-squircle-item">
+          <span class="m-squircle sq-teal"><ArrowLeftRight size={21} /></span>
+          <span class="m-sq-label">Tukar Saldo</span>
+        </a>
+
+        <a href="/exchanges?tab=ppob" class="m-squircle-item">
+          <span class="m-squircle sq-mint"><Zap size={21} /></span>
+          <span class="m-sq-label">PPOB / PLN</span>
+        </a>
+
+        <a href="/transfers" class="m-squircle-item">
+          <span class="m-squircle sq-indigo"><Send size={21} /></span>
+          <span class="m-sq-label">Transfer</span>
+        </a>
+
+        <a href="/expenses" class="m-squircle-item">
+          <span class="m-squircle sq-rose"><Receipt size={21} /></span>
+          <span class="m-sq-label">Keluar</span>
+        </a>
+
+        <a href="/history" class="m-squircle-item">
+          <span class="m-squircle sq-cyan"><History size={21} /></span>
+          <span class="m-sq-label">Riwayat</span>
+        </a>
+
+        <a href="/products" class="m-squircle-item">
+          <span class="m-squircle sq-slate"><Package size={21} /></span>
+          <span class="m-sq-label">Produk</span>
+        </a>
+
+        <button type="button" class="m-squircle-item" onclick={() => ui.toggleSidebar()}>
+          <span class="m-squircle sq-outline"><LayoutGrid size={21} /></span>
+          <span class="m-sq-label">Lainnya</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Rekening Kamu (2-Column Preview, Tap to Mutasi) -->
+    <section class="m-section">
+      <div class="m-sec-head">
+        <h2>Rekening transaksi kamu</h2>
+        <button type="button" class="m-sec-link" onclick={() => (mobileView = "rekening")}>
+          Lihat Semua
+        </button>
+      </div>
+
+      {#if loading && accounts.length === 0}
+        <div class="m-empty-box">Memuat daftar rekening...</div>
+      {:else if previewAccounts.length === 0}
+        <div class="m-empty-box">Belum ada rekening aktif.</div>
+      {:else}
+        <div class="m-acc-2col">
+          {#each previewAccounts as acc (acc.id)}
+            {@const typeInfo = getAccountType(acc.account_name)}
+            <button type="button" class="m-acc-card" onclick={() => openMutations(acc)}>
+              <div class="m-acc-logo">
+                {#if acc.image_url}
+                  <img
+                    src={acc.image_url}
+                    alt={acc.account_name}
+                    class="acc-logo-img"
+                    onerror={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                    }}
+                  />
+                {:else}
+                  <typeInfo.icon size={16} style="color: {typeInfo.color};" />
+                {/if}
+              </div>
+              <div class="m-acc-info">
+                <span class="m-acc-name">{acc.account_name}</span>
+                <strong class="m-acc-bal font-mono">{displayRp(acc.balance)}</strong>
+              </div>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <!-- Bank Jago-style Clean 2-Col Shortcut Cards -->
+    <section class="m-section">
+      <div class="m-sec-head">
+        <h2>Pintasan cepat</h2>
+      </div>
+      <div class="m-jago-grid">
+        <a href="/ai-assistant" class="m-jago-card">
+          <div class="m-jago-top">
+            <span class="m-jago-icon sq-sky"><Sparkles size={17} /></span>
+            <span class="m-jago-tag">AI</span>
+          </div>
+          <strong>Catat via Chat AI</strong>
+          <small>Input banyak transaksi sekaligus</small>
+        </a>
+
+        <button type="button" class="m-jago-card" onclick={() => (mobileView = "rekap")}>
+          <div class="m-jago-top">
+            <span class="m-jago-icon sq-teal"><BarChart3 size={17} /></span>
+            <span class="m-jago-tag">REKAP</span>
+          </div>
+          <strong>Rekap Keuanganmu</strong>
+          <small>Cek surplus & proporsi kas</small>
+        </button>
+      </div>
+    </section>
+
+  <!-- TAB 2: REKAP KEUANGANMU (Wondr Style 80563 & 80564!) -->
+  {:else if mobileView === "rekap"}
+    <section class="m-rekap-wrap">
+      <!-- Teal-Glacier Hero Header -->
+      <div class="m-rekap-banner">
+        <div class="m-rekap-banner-top">
+          <h2>Rekap keuanganmu</h2>
+          <a href="/reports" class="m-rekap-gear" aria-label="Buka Laporan Lengkap" title="Buka Laporan Lengkap">
+            <SlidersHorizontal size={16} />
+          </a>
+        </div>
+
+        <div class="m-rekap-period-row">
+          {#each periodOptions as opt}
+            <button
+              type="button"
+              class="m-rekap-period-pill"
+              class:is-active={selectedPeriod === opt.id}
+              onclick={() => (selectedPeriod = opt.id)}
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+
+        <div class="m-rekap-scope-chip">
+          <span>{branch.activeBranchId === "all" ? "Semua Cabang" : branch.activeBranchName} • {activeAccountsCount} rekening</span>
+          <ChevronRight size={15} />
+        </div>
+      </div>
+
+      <!-- Floating Pemasukan / Pengeluaran / Selisih Summary Card -->
+      <div class="m-rekap-float-card">
+        <div class="m-rekap-two-col">
+          <div class="m-rekap-metric">
+            <span class="m-metric-lbl"><span class="m-dot dot-in"></span> Pemasukan</span>
+            <strong class="font-mono">{displayRp(dashboardSummary.inflow)}</strong>
+          </div>
+          <div class="m-rekap-vdiv"></div>
+          <div class="m-rekap-metric">
+            <span class="m-metric-lbl"><span class="m-dot dot-out"></span> Pengeluaran</span>
+            <strong class="font-mono">{displayRp(dashboardSummary.outflow)}</strong>
+          </div>
+        </div>
+
+        <div class="m-rekap-selisih">
+          <span>Surplus / Selisih</span>
+          <strong class="font-mono {dashboardSummary.surplus >= 0 ? 'text-success' : 'text-danger'}">
+            {displayRp(dashboardSummary.surplus, true)}
+          </strong>
+        </div>
+      </div>
+
+      <!-- Full-Width Pemasukan / Pengeluaran Pill Switcher -->
+      <div class="m-rekap-toggle">
+        <button
+          type="button"
+          class="m-rekap-toggle-btn"
+          class:is-active={activeTab === "income"}
+          onclick={() => {
+            activeTab = "income";
+            selectedCategoryIndex = 0;
+          }}
+        >
+          Pemasukan
+        </button>
+        <button
+          type="button"
+          class="m-rekap-toggle-btn"
+          class:is-active={activeTab === "outcome"}
+          onclick={() => {
+            activeTab = "outcome";
+            selectedCategoryIndex = 0;
+          }}
+        >
+          Pengeluaran
+        </button>
+      </div>
+
+      <!-- Rincian Kategori: Bold Wondr Donut + Clean Divider List -->
+      <div class="m-rekap-body">
+        <h3 class="m-rekap-sec-title">Rincian kategori</h3>
+
+        <div class="m-wondr-donut-box">
+          <svg class="m-wondr-donut-svg" viewBox="0 0 180 180" aria-label="Grafik kategori keuangan">
+            <circle
+              cx="90"
+              cy="90"
+              r={M_DONUT_RADIUS}
+              fill="none"
+              stroke="var(--border-subtle)"
+              stroke-width="30"
+            />
+            <g transform="rotate(-90 90 90)">
+              {#each mobileDonutSlices as slice}
+                <circle
+                  cx="90"
+                  cy="90"
+                  r={M_DONUT_RADIUS}
+                  fill="none"
+                  stroke={slice.color}
+                  stroke-width="30"
+                  stroke-dasharray={slice.dashArray}
+                  stroke-dashoffset={slice.dashOffset}
+                />
+              {/each}
+            </g>
+          </svg>
+          <div class="m-wondr-donut-center">
+            <span>{activeTab === "income" ? "Masuk" : "Keluar"}</span>
+            <strong class="font-mono">{displayRp(totalBreakdownAmount)}</strong>
+          </div>
+        </div>
+
+        <div class="m-cat-list">
+          {#if totalBreakdownAmount === 0}
+            <div class="m-empty-box">
+              Belum ada mutasi {activeTab === "income" ? "pemasukan" : "pengeluaran"} pada periode ini.
+            </div>
+          {:else}
+            {#each currentBreakdown as item}
+              <div class="m-cat-row">
+                <span class="m-cat-icon" style="background: {item.color}22; color: {item.color};">
+                  <item.icon size={18} />
+                </span>
+                <div class="m-cat-info">
+                  <span class="m-cat-name">{item.name}</span>
+                  <strong class="m-cat-amt font-mono">{displayRp(item.amount)}</strong>
+                  <small>Periode {activePeriodLabel}</small>
+                </div>
+                <div class="m-cat-right font-mono">
+                  <span>{item.pct}%</span>
+                  <ChevronRight size={15} />
+                </div>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </section>
+
+  <!-- TAB 3: REKENING (Full 2-Column All-Accounts Grid) -->
+  {:else}
+    <section class="m-section">
+      <div class="m-rekening-top">
+        <div>
+          <h2>Semua Rekening</h2>
+          <span class="m-greeting-sub">Total: <strong class="font-mono">{displayRp(totalBalance)}</strong></span>
+        </div>
+
+        <a href="/accounts" class="m-sec-link">Kelola</a>
+      </div>
+
+      <div class="m-rekening-controls">
+        <div class="glacier-segmented compact">
+          <button
+            type="button"
+            class="seg-btn"
+            class:is-active={accountFilter === "active"}
+            onclick={() => {
+              accountFilter = "active";
+              accountPage = 1;
+            }}
+          >
+            Aktif ({activeAccountsCount})
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            class:is-active={accountFilter === "all"}
+            onclick={() => {
+              accountFilter = "all";
+              accountPage = 1;
+            }}
+          >
+            Semua ({accounts.length})
+          </button>
+        </div>
+
+        {#if totalAccountPages > 1}
+          <div class="pager-pill">
+            <button
+              type="button"
+              class="pager-btn"
+              onclick={() => (accountPage = Math.max(1, safeAccountPage - 1))}
+              disabled={safeAccountPage <= 1}
+              aria-label="Halaman sebelumnya"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <span class="pager-text font-mono">{safeAccountPage}/{totalAccountPages}</span>
+            <button
+              type="button"
+              class="pager-btn"
+              onclick={() => (accountPage = Math.min(totalAccountPages, safeAccountPage + 1))}
+              disabled={safeAccountPage >= totalAccountPages}
+              aria-label="Halaman berikutnya"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        {/if}
+      </div>
+
+      {#if loading && accounts.length === 0}
+        <div class="m-empty-box">Memuat daftar rekening...</div>
+      {:else if filteredAccounts.length === 0}
+        <div class="m-empty-box">Belum ada rekening terdaftar.</div>
+      {:else}
+        <div class="m-acc-2col">
+          {#each paginatedAccounts as acc (acc.id)}
+            {@const typeInfo = getAccountType(acc.account_name)}
+            <button type="button" class="m-acc-card" onclick={() => openMutations(acc)}>
+              <div class="m-acc-logo">
+                {#if acc.image_url}
+                  <img
+                    src={acc.image_url}
+                    alt={acc.account_name}
+                    class="acc-logo-img"
+                    onerror={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                    }}
+                  />
+                {:else}
+                  <typeInfo.icon size={16} style="color: {typeInfo.color};" />
+                {/if}
+              </div>
+              <div class="m-acc-info">
+                <span class="m-acc-name">{acc.account_name}</span>
+                <strong class="m-acc-bal font-mono">{displayRp(acc.balance)}</strong>
+              </div>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+<!-- ========================================================================= -->
+<!-- DESKTOP GLACIER GLASSMORPHISM DASHBOARD (> 768px)                         -->
+<!-- ========================================================================= -->
+<div class="glacier-dashboard desktop-dashboard">
   <!-- TOP HEADER: CLEAN, CALM & UNCLUTTERED -->
   <header class="dash-header">
     <div class="dash-title-group">
@@ -286,7 +797,6 @@
     </div>
 
     <div class="dash-controls">
-      <!-- Period Segmented Control -->
       <div class="glacier-segmented" role="tablist" aria-label="Periode Statistik">
         {#each periodOptions as opt}
           <button
@@ -299,6 +809,19 @@
           </button>
         {/each}
       </div>
+
+      <button
+        type="button"
+        class="btn btn-outline btn-sm glacier-icon-btn"
+        onclick={() => (hideBalances = !hideBalances)}
+        title={hideBalances ? "Tampilkan saldo" : "Sembunyikan saldo"}
+      >
+        {#if hideBalances}
+          <EyeOff size={15} />
+        {:else}
+          <Eye size={15} />
+        {/if}
+      </button>
 
       <button type="button" class="btn btn-outline btn-sm glacier-icon-btn" onclick={loadData} title="Segarkan Data">
         <RefreshCw size={15} class={loading ? "spin-slow" : ""} />
@@ -313,59 +836,47 @@
 
   <!-- ROW 1: 4 CLEAN GLASS KPI CARDS -->
   <section class="kpi-strip">
-    <!-- 1. Total Saldo Aktif -->
     <div class="glass-panel kpi-tile">
       <div class="kpi-head">
         <span class="kpi-label">Total Likuiditas</span>
-        <span class="kpi-dot-icon icon-sky">
-          <Wallet size={15} />
-        </span>
+        <span class="kpi-dot-icon icon-sky"><Wallet size={15} /></span>
       </div>
-      <div class="kpi-number font-mono">{formatRp(totalBalance)}</div>
+      <div class="kpi-number font-mono">{displayRp(totalBalance)}</div>
       <div class="kpi-foot">{activeAccountsCount} rekening aktif siap transaksi</div>
     </div>
 
-    <!-- 2. Laba Bersih Hari Ini -->
     <div class="glass-panel kpi-tile">
       <div class="kpi-head">
         <span class="kpi-label">Laba Hari Ini</span>
-        <span class="kpi-dot-icon icon-mint">
-          <TrendingUp size={15} />
-        </span>
+        <span class="kpi-dot-icon icon-mint"><TrendingUp size={15} /></span>
       </div>
-      <div class="kpi-number font-mono text-success">+{formatRp(dashboardSummary.todayProfit || 0)}</div>
+      <div class="kpi-number font-mono text-success">{displayRp(dashboardSummary.todayProfit || 0, true)}</div>
       <div class="kpi-foot">
-        Fee Agen & PPOB {formatRp(dashboardSummary.financialServiceFee?.todayFee || 0)}
+        Fee Agen & PPOB {displayRp(dashboardSummary.financialServiceFee?.todayFee || 0)}
       </div>
     </div>
 
-    <!-- 3. Arus Masuk -->
     <div class="glass-panel kpi-tile">
       <div class="kpi-head">
         <span class="kpi-label">Arus Masuk ({activePeriodLabel})</span>
-        <span class="kpi-dot-icon icon-teal">
-          <ArrowUpRight size={15} />
-        </span>
+        <span class="kpi-dot-icon icon-teal"><ArrowUpRight size={15} /></span>
       </div>
-      <div class="kpi-number font-mono">+{formatRp(dashboardSummary.inflow)}</div>
+      <div class="kpi-number font-mono">{displayRp(dashboardSummary.inflow, true)}</div>
       <div class="kpi-foot">Penjualan ritel, jasa agen & PPOB</div>
     </div>
 
-    <!-- 4. Arus Keluar & Surplus -->
     <div class="glass-panel kpi-tile">
       <div class="kpi-head">
         <span class="kpi-label">Arus Keluar ({activePeriodLabel})</span>
-        <span class="kpi-dot-icon icon-rose">
-          <ArrowDownRight size={15} />
-        </span>
+        <span class="kpi-dot-icon icon-rose"><ArrowDownRight size={15} /></span>
       </div>
       <div class="kpi-number font-mono {dashboardSummary.outflow > 0 ? 'text-danger' : ''}">
-        {dashboardSummary.outflow > 0 ? "-" : ""}{formatRp(dashboardSummary.outflow)}
+        {dashboardSummary.outflow > 0 ? displayRp(-dashboardSummary.outflow) : displayRp(0)}
       </div>
       <div class="kpi-foot">
         Surplus:
         <span class="font-mono {dashboardSummary.surplus >= 0 ? 'text-success' : 'text-danger'}">
-          {dashboardSummary.surplus >= 0 ? "+" : ""}{formatRp(dashboardSummary.surplus)}
+          {displayRp(dashboardSummary.surplus, true)}
         </span>
       </div>
     </div>
@@ -373,7 +884,6 @@
 
   <!-- ROW 2: MAIN 2-COLUMN FROSTED GLASS WORKSPACE -->
   <section class="dash-main-grid">
-    <!-- LEFT: REKENING & LIKUIDITAS -->
     <div class="glass-panel main-card">
       <div class="panel-top">
         <div>
@@ -465,7 +975,7 @@
 
               <div class="acc-meta">
                 <span class="acc-name" title={acc.account_name}>{acc.account_name}</span>
-                <span class="acc-balance font-mono">{formatRp(acc.balance)}</span>
+                <span class="acc-balance font-mono">{displayRp(acc.balance)}</span>
               </div>
 
               <ChevronRight size={14} class="acc-arrow" />
@@ -497,7 +1007,6 @@
       </div>
     </div>
 
-    <!-- RIGHT: PROPORSI ARUS KAS (MINIMALIST GLACIER DONUT) -->
     <div class="glass-panel main-card">
       <div class="panel-top">
         <div>
@@ -531,7 +1040,6 @@
         </div>
       </div>
 
-      <!-- Minimalist Thin-Ring Donut -->
       <div class="donut-layout">
         <div class="donut-ring-box">
           <svg class="donut-svg" viewBox="0 0 180 180" aria-label="Diagram proporsi arus kas">
@@ -566,7 +1074,7 @@
               {activeTab === "income" ? "Total Masuk" : "Total Keluar"}
             </span>
             <strong class="donut-center-val font-mono">
-              {formatRp(totalBreakdownAmount)}
+              {displayRp(totalBreakdownAmount)}
             </strong>
             {#if totalBreakdownAmount > 0 && selectedCategory?.name}
               <span class="donut-center-sub">{selectedCategory.pct}% terpilih</span>
@@ -574,7 +1082,6 @@
           </div>
         </div>
 
-        <!-- Clean Proportional List -->
         <div class="prop-list">
           {#if totalBreakdownAmount === 0}
             <div class="empty-prop-note">
@@ -596,7 +1103,7 @@
                 </div>
                 <div class="prop-nums font-mono">
                   <span class="prop-pct">{item.pct}%</span>
-                  <strong class="prop-amt">{formatRp(item.amount)}</strong>
+                  <strong class="prop-amt">{displayRp(item.amount)}</strong>
                 </div>
               </div>
               <div class="prop-bar-track">
@@ -612,7 +1119,7 @@
     </div>
   </section>
 
-  <!-- ROW 3: CLEAN QUICK ACCESS STRIP (NO VISUAL CLUTTER) -->
+  <!-- ROW 3: CLEAN QUICK ACCESS STRIP -->
   <section class="quick-strip">
     <a href="/pos" class="glass-panel quick-tile">
       <span class="quick-icon icon-sky"><ShoppingCart size={18} /></span>
@@ -654,114 +1161,927 @@
       </div>
     </button>
   </section>
-
-  <!-- MODAL: MUTASI REKENING CEPAT -->
-  {#if showMutationsModal && selectedAccount}
-    <div
-      class="modal-backdrop"
-      role="presentation"
-      onclick={() => (showMutationsModal = false)}
-    >
-      <div
-        class="modal-dialog"
-        style="max-width: 650px;"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Mutasi Rekening"
-        tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.key === "Escape" && (showMutationsModal = false)}
-      >
-        <div class="modal-header">
-          <div style="display: flex; align-items: center; gap: 0.65rem;">
-            <div class="modal-logo-frame">
-              {#if selectedAccount.image_url}
-                <img src={selectedAccount.image_url} alt="" style="width: 100%; height: 100%; object-fit: contain;" />
-              {:else}
-                <Landmark size={18} style="color: var(--primary);" />
-              {/if}
-            </div>
-            <div>
-              <h3 style="font-size: 1.05rem; font-weight: 700;">Mutasi: {selectedAccount.account_name}</h3>
-              <p class="text-xs text-muted">
-                Saldo Saat Ini: <strong class="font-mono text-primary">{formatRp(selectedAccount.balance)}</strong>
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="btn btn-outline btn-sm"
-            onclick={() => (showMutationsModal = false)}
-            style="padding: 0.3rem 0.5rem;"
-            aria-label="Tutup"
-          >
-            <X size={15} />
-          </button>
-        </div>
-
-        <div class="modal-body" style="padding: 1rem;">
-          {#if loadingMutations}
-            <p class="text-center text-muted" style="padding: 2.5rem;">Memuat daftar mutasi...</p>
-          {:else if accountMutations.length === 0}
-            <div style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
-              <p>Belum ada riwayat mutasi untuk rekening ini.</p>
-            </div>
-          {:else}
-            <div class="table-container">
-              <table class="table">
-                <thead>
-                  <tr>
-                    <th>Waktu</th>
-                    <th>Tipe</th>
-                    <th class="text-right">Nominal</th>
-                    <th class="text-right">Saldo Akhir</th>
-                    <th>Keterangan</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each accountMutations as mut}
-                    <tr>
-                      <td class="font-mono text-xs text-muted">
-                        {new Date(mut.created_at).toLocaleDateString("id-ID", { hour: "2-digit", minute: "2-digit" })}
-                      </td>
-                      <td>
-                        <span class="badge {mut.mutation_type === 'in' ? 'badge-success' : 'badge-danger'}">
-                          {mut.mutation_type === "in" ? "+ Masuk" : "- Keluar"}
-                        </span>
-                      </td>
-                      <td class="text-right font-mono font-bold {mut.mutation_type === 'in' ? 'text-success' : 'text-danger'}">
-                        {mut.mutation_type === "in" ? "+" : "-"}{formatRp(mut.amount)}
-                      </td>
-                      <td class="text-right font-mono text-muted text-xs">
-                        {formatRp(mut.balance_after)}
-                      </td>
-                      <td class="text-xs" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                        {mut.note || "-"}
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-        </div>
-
-        <div class="modal-footer" style="display: flex; justify-content: space-between;">
-          <a href="/transfers" class="btn btn-primary btn-sm">
-            <Send size={14} /> Transfer Dari Akun Ini
-          </a>
-          <button type="button" class="btn btn-outline btn-sm" onclick={() => (showMutationsModal = false)}>
-            Tutup
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
 </div>
 
+<!-- SHARED MODAL: MUTASI REKENING CEPAT (Desktop Modal & Mobile Bottom Sheet) -->
+{#if showMutationsModal && selectedAccount}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={() => (showMutationsModal = false)}
+  >
+    <div
+      class="modal-dialog"
+      style="max-width: 650px;"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Mutasi Rekening"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => e.key === "Escape" && (showMutationsModal = false)}
+    >
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 0.65rem;">
+          <div class="modal-logo-frame">
+            {#if selectedAccount.image_url}
+              <img src={selectedAccount.image_url} alt="" style="width: 100%; height: 100%; object-fit: contain;" />
+            {:else}
+              <Landmark size={18} style="color: var(--primary);" />
+            {/if}
+          </div>
+          <div>
+            <h3 style="font-size: 1.05rem; font-weight: 700;">Mutasi: {selectedAccount.account_name}</h3>
+            <p class="text-xs text-muted">
+              Saldo Saat Ini: <strong class="font-mono text-primary">{formatRp(selectedAccount.balance)}</strong>
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          onclick={() => (showMutationsModal = false)}
+          style="padding: 0.3rem 0.5rem;"
+          aria-label="Tutup"
+        >
+          <X size={15} />
+        </button>
+      </div>
+
+      <div class="modal-body" style="padding: 1rem;">
+        {#if loadingMutations}
+          <p class="text-center text-muted" style="padding: 2.5rem;">Memuat daftar mutasi...</p>
+        {:else if accountMutations.length === 0}
+          <div style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+            <p>Belum ada riwayat mutasi untuk rekening ini.</p>
+          </div>
+        {:else}
+          <div class="table-container">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Waktu</th>
+                  <th>Tipe</th>
+                  <th class="text-right">Nominal</th>
+                  <th class="text-right">Saldo Akhir</th>
+                  <th>Keterangan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each accountMutations as mut}
+                  <tr>
+                    <td class="font-mono text-xs text-muted">
+                      {new Date(mut.created_at).toLocaleDateString("id-ID", { hour: "2-digit", minute: "2-digit" })}
+                    </td>
+                    <td>
+                      <span class="badge {mut.mutation_type === 'in' ? 'badge-success' : 'badge-danger'}">
+                        {mut.mutation_type === "in" ? "+ Masuk" : "- Keluar"}
+                      </span>
+                    </td>
+                    <td class="text-right font-mono font-bold {mut.mutation_type === 'in' ? 'text-success' : 'text-danger'}">
+                      {mut.mutation_type === "in" ? "+" : "-"}{formatRp(mut.amount)}
+                    </td>
+                    <td class="text-right font-mono text-muted text-xs">
+                      {formatRp(mut.balance_after)}
+                    </td>
+                    <td class="text-xs" style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                      {mut.note || "-"}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </div>
+
+      <div class="modal-footer" style="display: flex; justify-content: space-between;">
+        <a href="/transfers" class="btn btn-primary btn-sm">
+          <Send size={14} /> Transfer Dari Akun Ini
+        </a>
+        <button type="button" class="btn btn-outline btn-sm" onclick={() => (showMutationsModal = false)}>
+          Tutup
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
-  .glacier-dashboard {
+  /* Visibility split: Native Mobile Fintech (<= 768px) vs Desktop Glacier (> 768px) */
+  .mobile-fintech-shell {
+    display: none;
+  }
+
+  .desktop-dashboard {
     display: flex;
+  }
+
+  @media (max-width: 768px) {
+    .mobile-fintech-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 1.05rem;
+      padding: 0.25rem 0.25rem 1.25rem 0.25rem;
+      width: 100%;
+      max-width: 100%;
+    }
+
+    .desktop-dashboard {
+      display: none !important;
+    }
+  }
+
+  /* ========================================================================= */
+  /* MOBILE FINTECH STYLES (Wondr by BNI x Bank Jago — Glacier Calm Edition)   */
+  /* ========================================================================= */
+  .m-greeting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+  }
+
+  .m-greeting-left {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+
+  .m-user-avatar {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1.5px solid rgba(56, 189, 248, 0.32);
+    color: var(--primary);
+    font-size: 0.82rem;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .m-greeting-title {
+    font-size: 1.08rem;
+    font-weight: 800;
+    line-height: 1.15;
+    color: var(--text-main);
+  }
+
+  .m-greeting-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    display: block;
+    margin-top: 0.08rem;
+  }
+
+  .m-greeting-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  .m-circle-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .m-circle-btn:active {
+    transform: scale(0.93);
+  }
+
+  /* Wondr 3-tab Pill Bar */
+  .m-mode-pillbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0.25rem;
+    border-radius: 999px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+  }
+
+  .m-mode-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 700;
+    padding: 0.56rem 0.5rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .m-mode-btn.is-active {
+    background: var(--primary-gradient);
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(14, 165, 233, 0.28);
+  }
+
+  /* Hero Balance Card (Calm Glacier Teal-Sky Gradient) */
+  .m-hero-card {
+    border-radius: 22px;
+    padding: 1.15rem 1.2rem;
+    background: linear-gradient(135deg, #0d9488 0%, #0284c7 65%, #38bdf8 100%);
+    color: #ffffff;
+    box-shadow: 0 12px 28px -8px rgba(2, 132, 199, 0.36);
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .m-hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .m-hero-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    opacity: 0.92;
+  }
+
+  .m-hero-chip {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(8px);
+    color: #ffffff;
+  }
+
+  .m-hero-balance-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .m-hero-balance {
+    font-size: 1.55rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #ffffff;
+    line-height: 1.15;
+  }
+
+  .m-hero-eye {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .m-hero-stats-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.65rem 0.85rem;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(10px);
+  }
+
+  .m-hero-stat {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .m-hero-stat span {
+    font-size: 0.66rem;
+    opacity: 0.88;
+  }
+
+  .m-hero-stat strong {
+    font-size: 0.86rem;
+    font-weight: 800;
+    color: #ffffff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .m-hero-divider {
+    width: 1px;
+    height: 26px;
+    background: rgba(255, 255, 255, 0.28);
+    flex-shrink: 0;
+  }
+
+  /* Mobile Section Headings */
+  .m-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .m-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .m-sec-head h2,
+  .m-rekening-top h2 {
+    font-size: 0.98rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .m-sec-link {
+    border: none;
+    background: transparent;
+    color: var(--primary);
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  /* Wondr 4x2 Squircle Grid */
+  .m-squircle-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.85rem 0.45rem;
+  }
+
+  .m-squircle-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.42rem;
+    text-decoration: none;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    padding: 0;
+    font-family: var(--font-sans);
+  }
+
+  .m-squircle-item:active .m-squircle {
+    transform: scale(0.92);
+  }
+
+  .m-squircle {
+    width: 54px;
+    height: 54px;
+    border-radius: 17px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.15s ease;
+  }
+
+  .sq-sky {
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--primary);
+  }
+
+  .sq-teal {
+    background: rgba(45, 212, 191, 0.18);
+    color: var(--secondary);
+  }
+
+  .sq-mint {
+    background: rgba(52, 211, 153, 0.17);
+    color: var(--success);
+  }
+
+  .sq-indigo {
+    background: rgba(129, 140, 248, 0.17);
+    color: var(--accent);
+  }
+
+  .sq-rose {
+    background: rgba(251, 113, 133, 0.16);
+    color: var(--danger);
+  }
+
+  .sq-cyan {
+    background: rgba(6, 182, 212, 0.16);
+    color: #0891b2;
+  }
+
+  .sq-slate {
+    background: rgba(148, 163, 184, 0.18);
+    color: var(--text-main);
+  }
+
+  .sq-outline {
+    background: var(--bg-card);
+    border: 1.5px solid var(--border-subtle);
+    color: var(--text-main);
+  }
+
+  .m-sq-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--text-main);
+    text-align: center;
+    line-height: 1.2;
+  }
+
+  /* Mobile 2-Column Clean Account Cards */
+  .m-acc-2col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  .m-acc-card {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.7rem 0.72rem;
+    border-radius: 15px;
+    background: var(--bg-card);
+    backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+    width: 100%;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+  }
+
+  .m-acc-card:active {
+    transform: scale(0.97);
+  }
+
+  .m-acc-logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .m-acc-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .m-acc-name {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .m-acc-bal {
+    font-size: 0.82rem;
+    font-weight: 800;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Bank Jago 2-Col Shortcut Cards */
+  .m-jago-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+
+  .m-jago-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+    padding: 0.9rem;
+    border-radius: 18px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+    text-decoration: none;
+    text-align: left;
+    cursor: pointer;
+    font-family: var(--font-sans);
+  }
+
+  .m-jago-card:active {
+    transform: scale(0.97);
+  }
+
+  .m-jago-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.25rem;
+  }
+
+  .m-jago-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .m-jago-tag {
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--primary);
+  }
+
+  .m-jago-card strong {
+    font-size: 0.84rem;
+    font-weight: 800;
+    color: var(--text-main);
+    line-height: 1.25;
+  }
+
+  .m-jago-card small {
+    font-size: 0.69rem;
+    color: var(--text-muted);
+    line-height: 1.3;
+  }
+
+  /* Mobile TAB 2: Wondr Rekap Keuanganmu */
+  .m-rekap-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .m-rekap-banner {
+    border-radius: 22px;
+    padding: 1.05rem 1.05rem 2.2rem 1.05rem;
+    background: linear-gradient(135deg, #0d9488 0%, #0ea5e9 100%);
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .m-rekap-banner-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .m-rekap-banner-top h2 {
+    font-size: 1.08rem;
+    font-weight: 800;
+    color: #ffffff;
+  }
+
+  .m-rekap-gear {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+  }
+
+  .m-rekap-period-row {
+    display: flex;
+    justify-content: center;
+    gap: 0.35rem;
+  }
+
+  .m-rekap-period-pill {
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    background: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.92);
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .m-rekap-period-pill.is-active {
+    background: #ffffff;
+    color: #0f172a;
+    border-color: #ffffff;
+  }
+
+  .m-rekap-scope-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.65rem 0.9rem;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.94);
+    color: #0f172a;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .m-rekap-float-card {
+    margin-top: -1.85rem;
+    margin-left: 0.35rem;
+    margin-right: 0.35rem;
+    padding: 1rem;
+    border-radius: 18px;
+    background: var(--bg-card);
+    backdrop-filter: var(--glass-blur);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .m-rekap-two-col {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .m-rekap-metric {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 0.2rem;
+  }
+
+  .m-metric-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+
+  .m-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 3px;
+  }
+
+  .dot-in {
+    background: var(--success);
+  }
+
+  .dot-out {
+    background: var(--danger);
+  }
+
+  .m-rekap-metric strong {
+    font-size: 0.94rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .m-rekap-vdiv {
+    width: 1px;
+    height: 34px;
+    background: var(--border-subtle);
+  }
+
+  .m-rekap-selisih {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 0.7rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.15rem;
+  }
+
+  .m-rekap-selisih span {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .m-rekap-selisih strong {
+    font-size: 1.15rem;
+    font-weight: 800;
+  }
+
+  .m-rekap-toggle {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0.25rem;
+    border-radius: 999px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .m-rekap-toggle-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 0.84rem;
+    font-weight: 700;
+    padding: 0.58rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .m-rekap-toggle-btn.is-active {
+    background: var(--primary-gradient);
+    color: #ffffff;
+    box-shadow: 0 3px 10px rgba(14, 165, 233, 0.25);
+  }
+
+  .m-rekap-body {
+    padding: 1rem;
+    border-radius: 20px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-raised);
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .m-rekap-sec-title {
+    font-size: 0.98rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .m-wondr-donut-box {
+    position: relative;
+    width: 190px;
+    height: 190px;
+    margin: 0.2rem auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .m-wondr-donut-svg {
+    width: 100%;
+    height: 100%;
+  }
+
+  .m-wondr-donut-center {
+    position: absolute;
+    inset: 38px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .m-wondr-donut-center span {
+    font-size: 0.66rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+
+  .m-wondr-donut-center strong {
+    font-size: 0.86rem;
+    font-weight: 800;
+    color: var(--text-main);
+    margin-top: 0.1rem;
+  }
+
+  .m-cat-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .m-cat-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.85rem 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .m-cat-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0.2rem;
+  }
+
+  .m-cat-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .m-cat-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .m-cat-name {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .m-cat-amt {
+    font-size: 0.96rem;
+    font-weight: 800;
+    color: var(--text-main);
+  }
+
+  .m-cat-info small {
+    font-size: 0.68rem;
+    color: var(--text-subtle);
+  }
+
+  .m-cat-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.84rem;
+    font-weight: 800;
+    color: var(--text-main);
+    flex-shrink: 0;
+  }
+
+  .m-rekening-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .m-rekening-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .m-empty-box {
+    padding: 1.5rem 1rem;
+    text-align: center;
+    border-radius: 14px;
+    background: var(--bg-input);
+    border: 1px dashed var(--border-subtle);
+    color: var(--text-muted);
+    font-size: 0.8rem;
+  }
+
+  /* ========================================================================= */
+  /* DESKTOP GLACIER GLASSMORPHISM DASHBOARD (> 768px)                         */
+  /* ========================================================================= */
+  .glacier-dashboard {
     flex-direction: column;
     gap: 1.25rem;
     padding-bottom: 2.25rem;
@@ -770,7 +2090,6 @@
     width: 100%;
   }
 
-  /* Reusable Frosted Glacier Glass Surface */
   .glass-panel {
     background: var(--bg-card);
     backdrop-filter: var(--glass-blur);
@@ -782,7 +2101,6 @@
     min-width: 0;
   }
 
-  /* HEADER */
   .dash-header {
     display: flex;
     justify-content: space-between;
@@ -836,7 +2154,6 @@
     flex-wrap: wrap;
   }
 
-  /* Clean Segmented Control */
   .glacier-segmented {
     display: inline-flex;
     align-items: center;
@@ -896,7 +2213,6 @@
     }
   }
 
-  /* ROW 1: 4 CLEAN KPI CARDS */
   .kpi-strip {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -981,7 +2297,6 @@
     text-overflow: ellipsis;
   }
 
-  /* ROW 2: 2-COLUMN WORKSPACE */
   .dash-main-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
@@ -1066,7 +2381,6 @@
     padding: 0 0.2rem;
   }
 
-  /* ACCOUNTS GRID */
   .accounts-glass-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1199,14 +2513,8 @@
     font-weight: 600;
     color: var(--primary);
     text-decoration: none;
-    transition: opacity 0.15s ease;
   }
 
-  .subtle-link:hover {
-    opacity: 0.8;
-  }
-
-  /* MINIMALIST DONUT & PROPORTION LIST */
   .donut-layout {
     display: flex;
     flex-direction: column;
@@ -1231,7 +2539,7 @@
   }
 
   .donut-arc {
-    transition: stroke-width 0.2s ease, opacity 0.2s ease;
+    transition: stroke-width 0.2s ease;
   }
 
   .donut-center {
@@ -1301,10 +2609,7 @@
     transition: all 0.15s ease;
   }
 
-  .prop-row:hover {
-    background: var(--bg-card-hover);
-  }
-
+  .prop-row:hover,
   .prop-row.is-selected {
     border-color: rgba(56, 189, 248, 0.3);
     background: var(--bg-card-hover);
@@ -1372,7 +2677,6 @@
     transition: width 0.35s ease;
   }
 
-  /* ROW 3: QUICK ACCESS STRIP */
   .quick-strip {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1396,17 +2700,17 @@
     background: var(--bg-card-hover);
   }
 
+  .quick-tile > div {
+    min-width: 0;
+    flex: 1;
+  }
+
   .quick-tile strong {
     display: block;
     font-size: 0.82rem;
     font-weight: 700;
     color: var(--text-main);
     line-height: 1.25;
-  }
-
-  .quick-tile > div {
-    min-width: 0;
-    flex: 1;
   }
 
   .quick-tile > div > span {
@@ -1427,11 +2731,6 @@
     flex-shrink: 0;
   }
 
-  .quick-icon :global(svg) {
-    display: block;
-    flex-shrink: 0;
-  }
-
   .modal-logo-frame {
     width: 36px;
     height: 36px;
@@ -1445,7 +2744,6 @@
     padding: 4px;
   }
 
-  /* RESPONSIVE BREAKPOINTS */
   @media (max-width: 1180px) {
     .kpi-strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1458,78 +2756,6 @@
   @media (max-width: 960px) {
     .dash-main-grid {
       grid-template-columns: minmax(0, 1fr);
-    }
-  }
-
-  @media (max-width: 640px) {
-    .glacier-dashboard {
-      padding-bottom: 4.75rem;
-    }
-    .dash-header {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .dash-controls {
-      justify-content: space-between;
-    }
-    .kpi-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.65rem;
-    }
-    .kpi-tile {
-      padding: 0.85rem;
-    }
-    .kpi-number {
-      font-size: 1.05rem;
-    }
-    .accounts-glass-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.5rem;
-    }
-    .account-glass-card {
-      padding: 0.58rem 0.6rem;
-      gap: 0.48rem;
-      border-radius: 12px;
-    }
-    .acc-logo-box {
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
-      padding: 3px;
-    }
-    .acc-name {
-      font-size: 0.72rem;
-    }
-    .acc-balance {
-      font-size: 0.78rem;
-    }
-    .account-glass-card :global(.acc-arrow) {
-      display: none;
-    }
-    .quick-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.6rem;
-    }
-    .quick-tile {
-      padding: 0.72rem 0.75rem;
-      gap: 0.6rem;
-    }
-    .quick-tile:last-child:nth-child(odd) {
-      grid-column: 1 / -1;
-    }
-    .quick-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
-    }
-    .quick-tile strong {
-      font-size: 0.78rem;
-    }
-    .quick-tile > div > span {
-      font-size: 0.66rem;
-    }
-    .main-card {
-      padding: 0.95rem;
     }
   }
 </style>

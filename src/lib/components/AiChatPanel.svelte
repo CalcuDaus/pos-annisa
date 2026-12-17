@@ -2894,9 +2894,9 @@
 
   @media (max-width: 768px) {
     .ai-chat-shell:not(.is-drawer) {
-      height: calc(100vh - var(--navbar-height) - 1.25rem);
-      height: calc(100dvh - var(--navbar-height) - 1.25rem);
-      min-height: 400px;
+      height: calc(100vh - var(--navbar-height) - var(--bottom-nav-height, 64px) - 1.35rem);
+      height: calc(100dvh - var(--navbar-height) - var(--bottom-nav-height, 64px) - env(safe-area-inset-bottom, 0px) - 1.35rem);
+      min-height: 360px;
       border-radius: var(--radius-md);
     }
   }

@@ -851,6 +851,12 @@
   }
 
   onMount(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("tab") === "ppob") {
+        type = "ppob_profit";
+      }
+    }
     loadData();
     calculateFee();
   });

@@ -5,6 +5,7 @@
   import "$lib/styles/app.css";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import Navbar from "$lib/components/Navbar.svelte";
+  import MobileBottomNav from "$lib/components/MobileBottomNav.svelte";
   import AiChatPanel from "$lib/components/AiChatPanel.svelte";
   import { Sparkles } from "lucide-svelte";
   import { theme } from "$lib/stores/theme.svelte";
@@ -104,6 +105,9 @@
         </div>
       {/if}
     {/if}
+
+    <!-- NATIVE FINTECH BOTTOM NAVIGATION BAR (Mobile <= 768px) -->
+    <MobileBottomNav />
   </div>
 {/if}
 
@@ -162,12 +166,14 @@
     overflow: hidden;
   }
 
-  @media (max-width: 640px) {
+  @media (max-width: 768px) {
     .ai-fab-btn {
-      right: 0.9rem;
-      bottom: max(0.9rem, env(safe-area-inset-bottom));
-      padding: 0.62rem 0.95rem;
-      font-size: 0.78rem;
+      display: none;
+    }
+
+    .ai-drawer-backdrop,
+    .ai-drawer-panel {
+      bottom: calc(var(--bottom-nav-height, 64px) + env(safe-area-inset-bottom, 0px));
     }
   }
 </style>
