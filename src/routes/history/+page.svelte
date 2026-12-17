@@ -12,6 +12,7 @@
     X,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
     FileText,
     CheckCircle2,
     Ban,
@@ -113,17 +114,17 @@
   function getTypeMeta(type: string) {
     switch (type) {
       case "sale":
-        return { icon: ShoppingCart, badgeClass: "tag-sale", iconClass: "icon-sale" };
+        return { icon: ShoppingCart, badgeClass: "tag-sale", iconClass: "icon-sale", dotClass: "dot-sale" };
       case "exchange":
-        return { icon: ArrowLeftRight, badgeClass: "tag-exchange", iconClass: "icon-exchange" };
+        return { icon: ArrowLeftRight, badgeClass: "tag-exchange", iconClass: "icon-exchange", dotClass: "dot-exchange" };
       case "ppob":
-        return { icon: Zap, badgeClass: "tag-ppob", iconClass: "icon-ppob" };
+        return { icon: Zap, badgeClass: "tag-ppob", iconClass: "icon-ppob", dotClass: "dot-ppob" };
       case "transfer":
-        return { icon: Send, badgeClass: "tag-transfer", iconClass: "icon-transfer" };
+        return { icon: Send, badgeClass: "tag-transfer", iconClass: "icon-transfer", dotClass: "dot-transfer" };
       case "expense":
-        return { icon: ReceiptText, badgeClass: "tag-expense", iconClass: "icon-expense" };
+        return { icon: ReceiptText, badgeClass: "tag-expense", iconClass: "icon-expense", dotClass: "dot-expense" };
       default:
-        return { icon: FileText, badgeClass: "tag-sale", iconClass: "icon-sale" };
+        return { icon: FileText, badgeClass: "tag-sale", iconClass: "icon-sale", dotClass: "dot-sale" };
     }
   }
 
@@ -309,23 +310,26 @@
     </div>
 
     <div class="filter-controls">
-      <select
-        class="form-select period-select"
-        aria-label="Periode waktu"
-        value={activePeriod}
-        onchange={(e) => handlePeriodChange((e.target as HTMLSelectElement).value as PeriodType)}
-      >
-        {#each periodOptions as opt}
-          <option value={opt.id}>{opt.label}</option>
-        {/each}
-      </select>
+      <div class="select-wrap">
+        <select
+          class="period-select"
+          aria-label="Periode waktu"
+          value={activePeriod}
+          onchange={(e) => handlePeriodChange((e.target as HTMLSelectElement).value as PeriodType)}
+        >
+          {#each periodOptions as opt}
+            <option value={opt.id}>{opt.label}</option>
+          {/each}
+        </select>
+        <ChevronDown size={14} class="select-chevron" />
+      </div>
 
       <div class="search-wrap">
         <Search size={15} class="search-icon" />
         <input
           type="text"
-          class="form-input search-input"
-          placeholder="Cari produk, invoice, catatan..."
+          class="search-input"
+          placeholder="Cari transaksi..."
           bind:value={searchQuery}
           oninput={() => (currentPage = 1)}
         />
@@ -357,13 +361,16 @@
   <!-- Clean Transaction Feed -->
   <div class="card feed-card">
     <div class="feed-header">
-      <span class="feed-title">Log Aktivitas ({filteredItems.length})</span>
-      <span class="feed-hint">Klik baris untuk lihat detail</span>
+      <div class="feed-title-wrap">
+        <span class="feed-title">Log Aktivitas</span>
+        <span class="feed-count">{filteredItems.length}</span>
+      </div>
+      <span class="feed-hint">Ketuk untuk detail</span>
     </div>
 
     {#if isLoading}
       <div class="feed-state">
-        <RefreshCw size={22} class="spin" style="color: var(--palette-coral);" />
+        <RefreshCw size={22} class="spin" style="color: var(--primary);" />
         <span>Memuat riwayat transaksi...</span>
       </div>
     {:else if paginatedItems.length === 0}
@@ -385,7 +392,7 @@
           >
             <div class="tx-row-left">
               <div class="tx-icon-circle {meta.iconClass}">
-                <TxIcon size={17} />
+                <TxIcon size={16} />
               </div>
 
               <div class="tx-content">
@@ -393,14 +400,15 @@
                   <span class="tx-title">{tx.title}</span>
                   {#if tx.isVoided}
                     <span class="void-badge">
-                      <Ban size={11} /> Batal
+                      <Ban size={10} /> Batal
                     </span>
                   {/if}
                 </div>
                 <div class="tx-meta-line">
-                  <span class="tx-tag {meta.badgeClass}">{tx.typeLabel}</span>
-                  <span class="tx-sep">•</span>
-                  <span class="tx-sub">{tx.subtitle}</span>
+                  <span class="tx-dot {meta.dotClass}"></span>
+                  <span class="tx-type-label">{tx.typeLabel}</span>
+                  <span class="tx-sep">·</span>
+                  <span class="tx-time">{formatShortDateTime(tx.createdAt)}</span>
                 </div>
               </div>
             </div>
@@ -414,15 +422,11 @@
                 >
                   {tx.direction === "out" ? "-" : ""}{formatRp(tx.amount)}
                 </span>
-                <div class="tx-time-line">
-                  {#if tx.fee > 0}
-                    <span class="fee-mini font-mono">
-                      {tx.type === "exchange" ? `+Fee ${formatRp(tx.fee)}` : `Adm ${formatRp(tx.fee)}`}
-                    </span>
-                    <span class="tx-sep">•</span>
-                  {/if}
-                  <span class="tx-time">{formatShortDateTime(tx.createdAt)}</span>
-                </div>
+                {#if tx.fee > 0}
+                  <span class="fee-mini font-mono">
+                    {tx.type === "exchange" ? `+Fee ${formatRp(tx.fee)}` : `Adm ${formatRp(tx.fee)}`}
+                  </span>
+                {/if}
               </div>
 
               {#if tx.type === "sale"}
@@ -863,11 +867,11 @@
 
   /* Filter Bar */
   .filter-bar {
-    padding: 0.8rem 1rem;
+    padding: 0.78rem 0.9rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.65rem;
     flex-wrap: wrap;
   }
 
@@ -881,11 +885,13 @@
     border: 1px solid var(--border-subtle);
     background: var(--bg-input);
     color: var(--text-muted);
-    padding: 0.42rem 0.78rem;
+    padding: 0.4rem 0.78rem;
     border-radius: var(--radius-pill);
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 700;
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: all 0.15s ease;
   }
 
@@ -909,23 +915,63 @@
     justify-content: flex-end;
   }
 
+  .select-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+
   .period-select {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
     width: auto;
-    min-width: 122px;
-    padding: 0.45rem 0.65rem;
-    font-size: 0.8rem;
-    height: 36px;
+    min-width: 118px;
+    height: 38px;
+    padding: 0 2rem 0 0.78rem;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.79rem;
+    font-weight: 600;
+    cursor: pointer;
+    outline: none;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+  }
+
+  .period-select:hover {
+    border-color: rgba(56, 189, 248, 0.42);
+  }
+
+  .period-select:focus {
+    border-color: var(--border-focus);
+    box-shadow: 0 0 0 3px var(--primary-glow);
+  }
+
+  .period-select option {
+    background: var(--modal-bg);
+    color: var(--text-main);
+  }
+
+  :global(.select-chevron) {
+    position: absolute;
+    right: 0.62rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    pointer-events: none;
   }
 
   .search-wrap {
     position: relative;
-    flex: 1 1 180px;
+    flex: 1 1 160px;
     max-width: 260px;
   }
 
   :global(.search-icon) {
     position: absolute;
-    left: 0.7rem;
+    left: 0.72rem;
     top: 50%;
     transform: translateY(-50%);
     color: var(--text-subtle);
@@ -934,9 +980,29 @@
 
   .search-input {
     width: 100%;
-    padding: 0.45rem 1.9rem 0.45rem 2.1rem;
-    font-size: 0.8rem;
-    height: 36px;
+    height: 38px;
+    padding: 0 1.95rem 0 2.15rem;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.79rem;
+    outline: none;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+  }
+
+  .search-input::placeholder {
+    color: var(--text-subtle);
+  }
+
+  .search-input:hover {
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .search-input:focus {
+    border-color: var(--border-focus);
+    box-shadow: 0 0 0 3px var(--primary-glow);
   }
 
   .search-clear {
@@ -973,12 +1039,18 @@
   }
 
   .feed-header {
-    padding: 0.8rem 1.1rem;
+    padding: 0.72rem 1rem;
     border-bottom: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
     justify-content: space-between;
     background: var(--table-header-bg);
+  }
+
+  .feed-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
   }
 
   .feed-title {
@@ -987,8 +1059,17 @@
     color: var(--text-main);
   }
 
+  .feed-count {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.1rem 0.48rem;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--primary);
+  }
+
   .feed-hint {
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     color: var(--text-subtle);
   }
 
@@ -1013,8 +1094,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.85rem;
-    padding: 0.85rem 1.1rem;
+    gap: 0.75rem;
+    padding: 0.78rem 1rem;
     border-bottom: 1px solid var(--border-subtle);
     cursor: pointer;
     transition: background 0.15s ease;
@@ -1029,21 +1110,21 @@
   }
 
   .tx-row.tx-voided {
-    opacity: 0.6;
+    opacity: 0.58;
   }
 
   .tx-row-left {
     display: flex;
     align-items: center;
-    gap: 0.78rem;
+    gap: 0.7rem;
     min-width: 0;
     flex: 1;
   }
 
   .tx-icon-circle {
-    width: 38px;
-    height: 38px;
-    border-radius: 11px;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1051,76 +1132,88 @@
   }
 
   .icon-sale {
-    background: rgba(16, 185, 129, 0.14);
+    background: rgba(16, 185, 129, 0.13);
     color: var(--success);
   }
 
   .icon-exchange {
-    background: rgba(235, 137, 91, 0.16);
+    background: rgba(45, 212, 191, 0.14);
     color: var(--palette-peach);
   }
 
   .icon-ppob {
-    background: rgba(245, 158, 11, 0.16);
+    background: rgba(245, 158, 11, 0.14);
     color: #f59e0b;
   }
 
   .icon-transfer {
-    background: rgba(59, 130, 246, 0.14);
-    color: #3b82f6;
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--primary);
   }
 
   .icon-expense {
-    background: rgba(239, 68, 68, 0.14);
+    background: rgba(244, 63, 94, 0.13);
     color: var(--danger);
   }
 
   .tx-content {
     min-width: 0;
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
   }
 
   .tx-top-line {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
+    gap: 0.4rem;
+    min-width: 0;
   }
 
   .tx-title {
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     font-weight: 700;
     color: var(--text-main);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 100%;
+    min-width: 0;
   }
 
   .tx-meta-line {
     display: flex;
     align-items: center;
-    gap: 0.38rem;
-    margin-top: 0.2rem;
-    flex-wrap: wrap;
-    font-size: 0.74rem;
+    gap: 0.34rem;
+    font-size: 0.72rem;
     color: var(--text-muted);
-  }
-
-  .tx-sub {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 360px;
+  }
+
+  .tx-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .dot-sale { background: var(--success); }
+  .dot-exchange { background: var(--palette-peach); }
+  .dot-ppob { background: #f59e0b; }
+  .dot-transfer { background: var(--primary); }
+  .dot-expense { background: var(--danger); }
+
+  .tx-type-label {
+    font-weight: 600;
+    color: var(--text-muted);
+    flex-shrink: 0;
   }
 
   .tx-sep {
     color: var(--text-subtle);
-  }
-
-  .tx-ref {
-    font-size: 0.7rem;
-    color: var(--text-subtle);
+    flex-shrink: 0;
   }
 
   .tx-tag {
@@ -1143,30 +1236,31 @@
   }
 
   .tag-exchange {
-    background: rgba(235, 137, 91, 0.18);
+    background: rgba(45, 212, 191, 0.16);
     color: var(--palette-peach);
   }
 
   .tag-transfer {
-    background: rgba(59, 130, 246, 0.16);
-    color: #3b82f6;
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--primary);
   }
 
   .tag-expense {
-    background: rgba(239, 68, 68, 0.15);
+    background: rgba(244, 63, 94, 0.15);
     color: var(--danger);
   }
 
   .void-badge {
     display: inline-flex;
     align-items: center;
-    gap: 0.25rem;
-    font-size: 0.66rem;
+    gap: 0.2rem;
+    font-size: 0.62rem;
     font-weight: 800;
-    padding: 0.1rem 0.42rem;
+    padding: 0.08rem 0.38rem;
     border-radius: 5px;
     background: rgba(239, 68, 68, 0.16);
     color: var(--danger);
+    flex-shrink: 0;
   }
 
   .ok-badge {
@@ -1184,19 +1278,23 @@
   .tx-row-right {
     display: flex;
     align-items: center;
-    gap: 0.65rem;
+    gap: 0.6rem;
     flex-shrink: 0;
   }
 
   .tx-amount-col {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.12rem;
     text-align: right;
   }
 
   .tx-amount {
-    font-size: 0.94rem;
+    font-size: 0.9rem;
     font-weight: 800;
     color: var(--text-main);
-    display: block;
+    white-space: nowrap;
   }
 
   .amt-in {
@@ -1207,23 +1305,18 @@
     color: var(--danger);
   }
 
-  .tx-time-line {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 0.3rem;
-    margin-top: 0.12rem;
-  }
-
   .tx-time {
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     color: var(--text-subtle);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .fee-mini {
     font-size: 0.68rem;
     font-weight: 700;
     color: var(--palette-peach);
+    white-space: nowrap;
   }
 
   .btn-xs {
@@ -1378,30 +1471,58 @@
       border-radius: 14px;
     }
 
+    .filter-bar {
+      padding: 0.72rem 0.78rem;
+      gap: 0.55rem;
+    }
+
+    .type-pills {
+      width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      padding-bottom: 0.1rem;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+
+    .type-pills::-webkit-scrollbar {
+      display: none;
+    }
+
     .filter-controls {
       width: 100%;
       justify-content: stretch;
+    }
+
+    .period-select {
+      min-width: 108px;
     }
 
     .search-wrap {
       max-width: none;
     }
 
+    .feed-header {
+      padding: 0.68rem 0.85rem;
+    }
+
     .tx-row {
-      align-items: flex-start;
-      padding: 0.8rem 0.9rem;
+      padding: 0.72rem 0.85rem;
+      gap: 0.6rem;
+    }
+
+    .tx-icon-circle {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
     }
 
     .tx-title {
-      white-space: normal;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      line-clamp: 2;
-      -webkit-box-orient: vertical;
+      font-size: 0.84rem;
     }
 
-    .tx-sub {
-      max-width: 200px;
+    .tx-amount {
+      font-size: 0.86rem;
     }
 
     .receipt-btn {
