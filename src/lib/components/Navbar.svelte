@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
-  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Menu, Sparkles } from "lucide-svelte";
+  import { Wallet, Store, LogOut, ShieldCheck, Crown, CreditCard, Menu, Sparkles, RefreshCw } from "lucide-svelte";
   import { api } from "$lib/api";
   import ThemeToggle from "$lib/components/ThemeToggle.svelte";
   import { auth } from "$lib/stores/auth.svelte";
@@ -11,6 +11,7 @@
 
   let totalBalance = $state("Memuat...");
   let isAiPage = $derived(page.url.pathname === "/ai-assistant");
+  let isHistoryPage = $derived(page.url.pathname === "/history");
 
   async function loadBalance() {
     try {
@@ -128,6 +129,20 @@
         <strong class="balance-amount">{totalBalance}</strong>
       </div>
     </div>
+
+    <!-- Refresh Button on Riwayat Page -->
+    {#if isHistoryPage}
+      <button
+        type="button"
+        class="nav-refresh-btn"
+        onclick={() => ui.notifyDataChanged()}
+        disabled={ui.isRefreshing}
+        title="Segarkan Riwayat Transaksi"
+        aria-label="Segarkan Riwayat Transaksi"
+      >
+        <RefreshCw size={16} class={ui.isRefreshing ? "nav-spin" : ""} />
+      </button>
+    {/if}
 
     <!-- Theme Toggle Switch -->
     <ThemeToggle />
@@ -403,6 +418,43 @@
     background: rgba(239, 68, 68, 0.1);
     border-color: rgba(239, 68, 68, 0.3);
     transform: translateY(-1px);
+  }
+
+  .nav-refresh-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: 10px;
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(186, 230, 253, 0.2);
+    color: var(--primary);
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+  }
+
+  .nav-refresh-btn:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.42);
+    transform: translateY(-1px);
+  }
+
+  .nav-refresh-btn:disabled {
+    opacity: 0.7;
+    cursor: default;
+  }
+
+  :global(.nav-spin) {
+    animation: navSpin 0.85s linear infinite;
+  }
+
+  @keyframes navSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
   }
 
   .navbar-left {

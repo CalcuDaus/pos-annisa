@@ -9,14 +9,15 @@
     Send,
     ReceiptText,
     Printer,
-    Clock,
     X,
     ChevronLeft,
     ChevronRight,
     FileText,
     CheckCircle2,
     Ban,
-    Zap
+    Zap,
+    Activity,
+    TrendingUp
   } from "lucide-svelte";
   import { api } from "$lib/api";
   import { branch } from "$lib/stores/branch.svelte";
@@ -27,7 +28,6 @@
   type PeriodType = "today" | "yesterday" | "7d" | "30d" | "all";
 
   let items = $state<any[]>([]);
-  let latestTx = $state<any>(null);
   let summary = $state({
     totalCount: 0,
     salesCount: 0,
@@ -82,22 +82,6 @@
     }).format(val || 0);
   }
 
-  function formatRelativeTime(iso: string): string {
-    if (!iso) return "-";
-    const dt = new Date(iso);
-    if (Number.isNaN(dt.getTime())) return iso;
-    const diffSec = Math.floor((Date.now() - dt.getTime()) / 1000);
-    if (diffSec < 60) return "Baru saja";
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin} menit lalu`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr} jam lalu`;
-    const diffDay = Math.floor(diffHr / 24);
-    if (diffDay === 1) return "Kemarin";
-    if (diffDay < 7) return `${diffDay} hari lalu`;
-    return dt.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
-  }
-
   function formatShortDateTime(iso: string): string {
     if (!iso) return "-";
     const dt = new Date(iso);
@@ -145,6 +129,7 @@
 
   async function loadHistory() {
     isLoading = true;
+    ui.setRefreshing(true);
     errorMsg = "";
     try {
       const res = await (api.api.v1.pos.history as any).get({
@@ -157,7 +142,6 @@
       });
       if (res.data?.success && res.data.data) {
         items = res.data.data.items || [];
-        latestTx = res.data.data.latest || null;
         if (res.data.data.summary) {
           const s = res.data.data.summary;
           summary = {
@@ -180,6 +164,7 @@
       errorMsg = e?.message || "Terjadi kesalahan saat memuat riwayat.";
     } finally {
       isLoading = false;
+      ui.setRefreshing(false);
     }
   }
 
@@ -250,126 +235,60 @@
   onMount(() => {
     initialized = true;
     loadHistory();
+    return () => {
+      ui.setRefreshing(false);
+    };
   });
 </script>
 
 <div class="history-page">
-  <!-- Header -->
+  <!-- Minimalist Header -->
   <div class="page-header">
-    <div>
-      <div class="title-row">
-        <History size={22} style="color: var(--palette-coral);" />
-        <h1 class="page-title">Riwayat Transaksi</h1>
-      </div>
-      <p class="page-subtitle">
-        Cek transaksi terakhir dan log penjualan secara cepat dan simpel.
-      </p>
-    </div>
-
-    <div class="header-actions">
-      <a href="/pos" class="btn btn-primary btn-sm">
-        <ShoppingCart size={15} /> Kasir POS
-      </a>
-      <button type="button" class="btn btn-outline btn-sm" onclick={loadHistory} disabled={isLoading}>
-        <RefreshCw size={15} class={isLoading ? "spin" : ""} />
-        Segarkan
-      </button>
+    <div class="title-row">
+      <History size={20} style="color: var(--primary);" />
+      <h1 class="page-title">Riwayat Transaksi</h1>
     </div>
   </div>
 
-  <!-- Highlight: Transaksi Terakhir -->
-  {#if latestTx}
-    {@const latestMeta = getTypeMeta(latestTx.type)}
-    {@const LatestIcon = latestMeta.icon}
-    <div class="card latest-card">
-      <div class="latest-top">
-        <span class="latest-kicker">
-          <Clock size={13} />
-          TRANSAKSI TERAKHIR
-        </span>
-        <span class="latest-rel-time">
-          {formatRelativeTime(latestTx.createdAt)} • {formatShortDateTime(latestTx.createdAt)}
-        </span>
-      </div>
-
-      <div class="latest-main">
-        <div class="latest-left">
-          <div class="tx-icon-circle {latestMeta.iconClass}">
-            <LatestIcon size={19} />
-          </div>
-          <div class="latest-info">
-            <div class="latest-badges">
-              <span class="tx-tag {latestMeta.badgeClass}">{latestTx.typeLabel}</span>
-              <span class="tx-ref font-mono">{latestTx.reference}</span>
-            </div>
-            <h2 class="latest-title">{latestTx.title}</h2>
-            <p class="latest-sub">{latestTx.subtitle}</p>
-          </div>
-        </div>
-
-        <div class="latest-right">
-          <div class="latest-amount-wrap">
-            <div
-              class="latest-amount font-mono"
-              class:amt-in={latestTx.direction === "in"}
-              class:amt-out={latestTx.direction === "out"}
-            >
-              {latestTx.direction === "out" ? "-" : ""}{formatRp(latestTx.amount)}
-            </div>
-            {#if latestTx.fee > 0}
-              <span class="fee-chip font-mono">
-                {latestTx.type === "exchange" ? `+Fee ${formatRp(latestTx.fee)}` : `Admin ${formatRp(latestTx.fee)}`}
-              </span>
-            {/if}
-          </div>
-
-          <div class="latest-buttons">
-            <button type="button" class="btn btn-outline btn-sm" onclick={() => (selectedTx = latestTx)}>
-              Detail
-            </button>
-            {#if latestTx.type === "sale"}
-              <button type="button" class="btn btn-primary btn-sm" onclick={(e) => openReceipt(latestTx, e)}>
-                <Printer size={14} /> Struk
-              </button>
-            {/if}
-          </div>
-        </div>
-      </div>
-    </div>
-  {:else if !isLoading}
-    <div class="card empty-latest">
-      <History size={28} style="color: var(--text-subtle);" />
-      <div>
-        <strong>Belum ada transaksi tercatat</strong>
-        <p class="text-xs text-muted">Transaksi dari Kasir POS, Tukar Saldo, Transfer, atau Pengeluaran akan otomatis muncul di sini.</p>
-      </div>
-    </div>
-  {/if}
-
-  <!-- Compact Summary Strip -->
+  <!-- Glacier 2-Column Summary Grid -->
   <div class="summary-strip">
-    <div class="card stat-mini">
-      <span class="stat-label">Total Transaksi</span>
+    <div class="glacier-stat stat-sky">
+      <div class="stat-top">
+        <span class="stat-label">Total Transaksi</span>
+        <span class="stat-badge badge-sky"><Activity size={13} /></span>
+      </div>
       <strong class="stat-value font-mono">{summary.totalCount}</strong>
       <span class="stat-note">
         {periodOptions.find((p) => p.id === activePeriod)?.label}
       </span>
     </div>
-    <div class="card stat-mini">
-      <span class="stat-label">Penjualan POS</span>
+
+    <div class="glacier-stat stat-emerald">
+      <div class="stat-top">
+        <span class="stat-label">Penjualan POS</span>
+        <span class="stat-badge badge-emerald"><ShoppingCart size={13} /></span>
+      </div>
       <strong class="stat-value font-mono amt-in">{formatRp(summary.salesTotal)}</strong>
       <span class="stat-note">{summary.salesCount} transaksi</span>
     </div>
-    <div class="card stat-mini">
-      <span class="stat-label">Fee Tukar Saldo</span>
-      <strong class="stat-value font-mono" style="color: var(--palette-peach);">+{formatRp(summary.exchangeFeeTotal)}</strong>
+
+    <div class="glacier-stat stat-mint">
+      <div class="stat-top">
+        <span class="stat-label">Fee Tukar Saldo</span>
+        <span class="stat-badge badge-mint"><ArrowLeftRight size={13} /></span>
+      </div>
+      <strong class="stat-value font-mono amt-mint">+{formatRp(summary.exchangeFeeTotal)}</strong>
       <span class="stat-note">{summary.exchangeCount} transaksi</span>
     </div>
-    <div class="card stat-mini stat-profit">
-      <span class="stat-label">Laba Bersih</span>
+
+    <div class="glacier-stat stat-profit">
+      <div class="stat-top">
+        <span class="stat-label">Laba Bersih</span>
+        <span class="stat-badge badge-profit"><TrendingUp size={13} /></span>
+      </div>
       <strong class="stat-value font-mono amt-in">+{formatRp(summary.netProfitTotal)}</strong>
-      <span class="stat-note">
-        Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}{#if summary.ppobProfitTotal > 0} + PPOB {formatRp(summary.ppobProfitTotal)}{/if}
+      <span class="stat-note" title="Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}{summary.ppobProfitTotal > 0 ? ` + PPOB ${formatRp(summary.ppobProfitTotal)}` : ''}">
+        Fee {formatRp(summary.exchangeFeeTotal)} · POS {formatRp(summary.salesProfitTotal)}{#if summary.ppobProfitTotal > 0} · PPOB {formatRp(summary.ppobProfitTotal)}{/if}
       </span>
     </div>
   </div>
@@ -705,7 +624,7 @@
   .history-page {
     display: flex;
     flex-direction: column;
-    gap: 1.15rem;
+    gap: 0.95rem;
     max-width: 1080px;
     margin: 0 auto;
     padding-bottom: 3.5rem;
@@ -713,10 +632,8 @@
 
   .page-header {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 0.75rem;
   }
 
   .title-row {
@@ -726,165 +643,222 @@
   }
 
   .page-title {
-    font-size: 1.5rem;
+    font-size: 1.32rem;
     font-weight: 800;
     letter-spacing: -0.02em;
     color: var(--text-main);
   }
 
-  .page-subtitle {
-    font-size: 0.84rem;
-    color: var(--text-muted);
-    margin-top: 0.2rem;
-  }
-
-  .header-actions {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  /* Latest Transaction Highlight */
-  .latest-card {
-    padding: 1.05rem 1.2rem;
-    border-color: rgba(218, 101, 86, 0.35);
-    background: linear-gradient(135deg, rgba(218, 101, 86, 0.11), rgba(235, 137, 91, 0.04) 55%, var(--bg-card));
-  }
-
-  .latest-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.75rem;
-  }
-
-  .latest-kicker {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    font-size: 0.68rem;
-    font-weight: 800;
-    letter-spacing: 0.07em;
-    color: var(--palette-coral);
-  }
-
-  .latest-rel-time {
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: var(--text-muted);
-  }
-
-  .latest-main {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    flex-wrap: wrap;
-  }
-
-  .latest-left {
-    display: flex;
-    align-items: center;
-    gap: 0.85rem;
-    min-width: 0;
-    flex: 1 1 280px;
-  }
-
-  .latest-info {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .latest-badges {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.2rem;
-  }
-
-  .latest-title {
-    font-size: 1.05rem;
-    font-weight: 800;
-    color: var(--text-main);
-    line-height: 1.3;
-    word-break: break-word;
-  }
-
-  .latest-sub {
-    font-size: 0.78rem;
-    color: var(--text-muted);
-    margin-top: 0.15rem;
-  }
-
-  .latest-right {
-    display: flex;
-    align-items: center;
-    gap: 0.85rem;
-    flex-wrap: wrap;
-  }
-
-  .latest-amount-wrap {
-    text-align: right;
-  }
-
-  .latest-amount {
-    font-size: 1.25rem;
-    font-weight: 800;
-    color: var(--text-main);
-  }
-
-  .latest-buttons {
-    display: flex;
-    gap: 0.45rem;
-  }
-
-  .empty-latest {
-    padding: 1.25rem;
-    display: flex;
-    align-items: center;
-    gap: 0.85rem;
-  }
-
-  /* Compact Summary Strip */
+  /* Glacier 2-Column Summary Grid */
   .summary-strip {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.75rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.72rem;
   }
 
-  .stat-mini {
-    padding: 0.85rem 1rem;
+  .glacier-stat {
+    position: relative;
+    overflow: hidden;
+    padding: 0.9rem 0.95rem;
+    border-radius: 16px;
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
+    gap: 0.28rem;
     min-width: 0;
+    background: linear-gradient(
+      145deg,
+      rgba(224, 242, 254, 0.085) 0%,
+      rgba(15, 23, 42, 0.68) 48%,
+      rgba(15, 23, 42, 0.82) 100%
+    );
+    backdrop-filter: blur(20px) saturate(155%);
+    -webkit-backdrop-filter: blur(20px) saturate(155%);
+    border: 1px solid rgba(186, 230, 253, 0.16);
+    box-shadow:
+      0 8px 24px -6px rgba(2, 6, 23, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14),
+      inset 0 -1px 0 rgba(56, 189, 248, 0.06);
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .glacier-stat::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      125deg,
+      rgba(255, 255, 255, 0.1) 0%,
+      rgba(186, 230, 253, 0.04) 28%,
+      transparent 58%
+    );
+  }
+
+  .glacier-stat::after {
+    content: "";
+    position: absolute;
+    top: -32px;
+    right: -28px;
+    width: 88px;
+    height: 88px;
+    border-radius: 999px;
+    pointer-events: none;
+    filter: blur(22px);
+    opacity: 0.34;
+    transition: opacity 0.2s ease;
+  }
+
+  .glacier-stat:hover {
+    transform: translateY(-2px);
+    border-color: rgba(125, 211, 252, 0.32);
+    box-shadow:
+      0 12px 28px -6px rgba(2, 6, 23, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
+
+  .glacier-stat:hover::after {
+    opacity: 0.5;
+  }
+
+  .stat-sky::after {
+    background: #38bdf8;
+  }
+
+  .stat-emerald::after {
+    background: #34d399;
+  }
+
+  .stat-mint::after {
+    background: #2dd4bf;
   }
 
   .stat-profit {
-    border-color: rgba(16, 185, 129, 0.32);
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(235, 137, 91, 0.04) 65%, var(--bg-card));
+    border-color: rgba(52, 211, 153, 0.28);
+    background: linear-gradient(
+      145deg,
+      rgba(45, 212, 191, 0.13) 0%,
+      rgba(15, 23, 42, 0.68) 52%,
+      rgba(15, 23, 42, 0.84) 100%
+    );
+  }
+
+  .stat-profit::after {
+    background: #34d399;
+    opacity: 0.42;
+  }
+
+  :global([data-theme="light"]) .glacier-stat {
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.92) 0%,
+      rgba(240, 249, 255, 0.78) 55%,
+      rgba(224, 242, 254, 0.64) 100%
+    );
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    box-shadow:
+      0 6px 20px -6px rgba(15, 23, 42, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  }
+
+  :global([data-theme="light"]) .glacier-stat::before {
+    background: linear-gradient(
+      125deg,
+      rgba(255, 255, 255, 0.7) 0%,
+      rgba(255, 255, 255, 0.15) 35%,
+      transparent 65%
+    );
+  }
+
+  :global([data-theme="light"]) .glacier-stat::after {
+    opacity: 0.22;
+  }
+
+  :global([data-theme="light"]) .stat-profit {
+    border-color: rgba(16, 185, 129, 0.34);
+    background: linear-gradient(
+      145deg,
+      rgba(236, 253, 245, 0.9) 0%,
+      rgba(240, 249, 255, 0.8) 55%,
+      rgba(255, 255, 255, 0.85) 100%
+    );
+  }
+
+  .stat-top {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+  }
+
+  .stat-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .badge-sky {
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--primary);
+  }
+
+  .badge-emerald {
+    background: rgba(52, 211, 153, 0.14);
+    color: var(--success);
+  }
+
+  .badge-mint {
+    background: rgba(45, 212, 191, 0.15);
+    color: var(--palette-peach);
+  }
+
+  .badge-profit {
+    background: rgba(52, 211, 153, 0.18);
+    color: var(--success);
   }
 
   .stat-label {
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .stat-value {
-    font-size: 1.15rem;
+    position: relative;
+    z-index: 1;
+    font-size: clamp(0.98rem, 3.6vw, 1.24rem);
     font-weight: 800;
     color: var(--text-main);
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .amt-mint {
+    color: var(--palette-peach);
   }
 
   .stat-note {
-    font-size: 0.72rem;
+    position: relative;
+    z-index: 1;
+    font-size: 0.7rem;
     color: var(--text-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Filter Bar */
@@ -917,14 +891,14 @@
 
   .pill-btn:hover {
     color: var(--text-main);
-    border-color: rgba(218, 101, 86, 0.4);
+    border-color: rgba(56, 189, 248, 0.4);
   }
 
   .pill-btn.pill-active {
     background: var(--primary-gradient);
     color: #fff;
     border-color: transparent;
-    box-shadow: 0 3px 10px rgba(218, 101, 86, 0.3);
+    box-shadow: 0 3px 10px rgba(14, 165, 233, 0.32);
   }
 
   .filter-controls {
@@ -1246,14 +1220,6 @@
     color: var(--text-subtle);
   }
 
-  .fee-chip {
-    display: inline-block;
-    margin-top: 0.15rem;
-    font-size: 0.7rem;
-    font-weight: 700;
-    color: var(--palette-peach);
-  }
-
   .fee-mini {
     font-size: 0.68rem;
     font-weight: 700;
@@ -1402,24 +1368,14 @@
     to { transform: rotate(360deg); }
   }
 
-  @media (max-width: 960px) {
-    .summary-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-
   @media (max-width: 720px) {
     .summary-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.6rem;
     }
 
-    .latest-right {
-      width: 100%;
-      justify-content: space-between;
-    }
-
-    .latest-amount-wrap {
-      text-align: left;
+    .glacier-stat {
+      padding: 0.8rem 0.82rem;
+      border-radius: 14px;
     }
 
     .filter-controls {
@@ -1450,12 +1406,6 @@
 
     .receipt-btn {
       display: none;
-    }
-  }
-
-  @media (max-width: 480px) {
-    .summary-strip {
-      grid-template-columns: 1fr;
     }
   }
 </style>

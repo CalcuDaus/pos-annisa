@@ -463,14 +463,14 @@
     if (!plan || !resObj?.recordId || !resObj?.recordType || voidingId) return;
 
     const { value: reason, isConfirmed } = await Swal.fire({
-      title: "Batalkan (VOID) Item Ini?",
+      title: "Batalkan Item Ini?",
       text: "Saldo semua rekening dan catatan laba/pengeluaran untuk item ini akan dikembalikan seperti semula (Selisih Rp 0).",
       input: "text",
       inputValue: "Salah input via Chat AI",
       inputPlaceholder: "Alasan pembatalan (min. 3 karakter)...",
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
-      confirmButtonText: "Ya, Batalkan (VOID)",
+      confirmButtonText: "Ya, Batalkan",
       cancelButtonText: "Tutup",
       background: "var(--modal-bg, #221a1a)",
       color: "var(--text-main, #fdf6f2)",
@@ -504,7 +504,7 @@
         await loadStatus();
         alertSuccess("Berhasil Dibatalkan", json.message || "Saldo telah dikembalikan.");
       } else {
-        alertError("Gagal VOID", json?.error?.message || "Tidak dapat membatalkan item.");
+        alertError("Gagal Membatalkan", json?.error?.message || "Tidak dapat membatalkan item.");
       }
     } catch (err: any) {
       alertError("Kesalahan", err.message);
@@ -532,14 +532,14 @@
     if (!committed?.recordId || !committed?.recordType || voidingId) return;
 
     const { value: reason, isConfirmed } = await Swal.fire({
-      title: "Batalkan (VOID) Transaksi Ini?",
+      title: "Batalkan Transaksi Ini?",
       text: "Saldo semua rekening dan catatan laba/pengeluaran akan dikembalikan tepat seperti semula (Selisih Rp 0).",
       input: "text",
       inputValue: "Salah input via Chat AI",
       inputPlaceholder: "Alasan pembatalan (min. 3 karakter)...",
       showCancelButton: true,
       confirmButtonColor: "#dc2626",
-      confirmButtonText: "Ya, Batalkan (VOID)",
+      confirmButtonText: "Ya, Batalkan",
       cancelButtonText: "Tutup",
       background: "var(--modal-bg, #221a1a)",
       color: "var(--text-main, #fdf6f2)",
@@ -573,7 +573,7 @@
         await loadStatus();
         alertSuccess("Berhasil Dibatalkan", json.message || "Saldo telah dikembalikan.");
       } else {
-        alertError("Gagal VOID", json?.error?.message || "Tidak dapat membatalkan transaksi.");
+        alertError("Gagal Membatalkan", json?.error?.message || "Tidak dapat membatalkan transaksi.");
       }
     } catch (err: any) {
       alertError("Kesalahan", err.message);
@@ -989,7 +989,7 @@
                         {:else if item.status === "skipped"}
                           <span class="mini-status ms-muted">Dilewati</span>
                         {:else if item.status === "voided"}
-                          <span class="mini-status ms-muted">VOID</span>
+                          <span class="mini-status ms-muted">Batal</span>
                         {/if}
                       </div>
 
@@ -1077,11 +1077,12 @@
                             <button
                               type="button"
                               class="btn btn-danger-outline btn-xs"
+                              title="Batalkan item ini & kembalikan saldo"
                               disabled={voidingId === item.itemId}
                               onclick={() => voidPlanItem(msg, item)}
                             >
                               <Undo2 size={12} />
-                              {voidingId === item.itemId ? "VOID..." : "VOID"}
+                              {voidingId === item.itemId ? "Membatalkan..." : "Batal"}
                             </button>
                           {/if}
                         </div>
@@ -1448,11 +1449,12 @@
                         <button
                           type="button"
                           class="btn btn-danger-outline btn-sm"
+                          title="Batalkan transaksi ini & kembalikan saldo"
                           disabled={voidingId === draft.draftId}
                           onclick={() => voidCommittedDraft(msg)}
                         >
                           <Undo2 size={13} />
-                          {voidingId === draft.draftId ? "Membalikkan..." : "Batalkan (VOID)"}
+                          {voidingId === draft.draftId ? "Membatalkan..." : "Batal"}
                         </button>
                       {/if}
                     </div>

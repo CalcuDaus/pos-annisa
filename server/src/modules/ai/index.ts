@@ -14,7 +14,7 @@ import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
 import { parseBuiltinMultiActions, parseIndonesianPosIntent } from "./parser";
 import { getAiRuntimeConfig, planWithExternalLlm, saveAiRuntimeConfig, testExternalLlmConnection } from "./llm";
 import { buildDraftFromParsedIntent, buildVerifiedTransactionDraft } from "./drafts";
-import { buildVerifiedActionPlan, executeActionPlan, loadFullWebsiteSnapshot } from "./actions";
+import { buildVerifiedActionPlan, executeActionPlan, loadFullWebsiteSnapshot, sanitizeAiCancelText } from "./actions";
 import { generateFinancialReport } from "./reports";
 import {
   exportTrainingDatasetJsonl,
@@ -148,6 +148,38 @@ async function updatePersistedMessagePayload(messageId: number, payload: AiMessa
     sql: "UPDATE ai_chat_messages SET payload_json = ? WHERE id = ?",
     args: [JSON.stringify(merged), messageId],
   });
+}
+
+/** Cancels a committed exchange, expense, or PPOB record from AI chat and sanitizes the response label. */
+async function executeAiRecordCancellation(params: {
+  recordType: string;
+  recordId: number;
+  reason: string;
+  voidedBy: string;
+  unsupportedMessage: string;
+}): Promise<{ success: boolean; message?: string; error?: { code: string; message: string } }> {
+  let res: { success: boolean; message?: string; error?: { code: string; message: string } };
+  if (params.recordType === "exchange") {
+    res = await voidExchangeTransaction(params.recordId, params.reason, params.voidedBy);
+  } else if (params.recordType === "expense") {
+    res = await voidExpenseTransaction(params.recordId, params.reason);
+  } else if (params.recordType === "ppob") {
+    res = await voidPpobProfitRecord(params.recordId, params.reason);
+  } else {
+    return {
+      success: false,
+      error: {
+        code: "UNSUPPORTED_VOID",
+        message: params.unsupportedMessage,
+      },
+    };
+  }
+
+  return {
+    ...res,
+    message: res.message ? sanitizeAiCancelText(res.message) : res.message,
+    error: res.error ? { ...res.error, message: sanitizeAiCancelText(res.error.message) } : res.error,
+  };
 }
 
 async function executeDraftAtomically(
@@ -1241,25 +1273,13 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         const user = await resolveRequestUser(headers);
         const voidedBy = user ? `${user.name} (${user.role.toUpperCase()})` : "Kasir AI";
         const reason = (body.reason || "Dibatalkan via Asisten AI").trim();
-        const recordType = body.recordType;
-        const recordId = Number(body.recordId);
-
-        let voidRes: { success: boolean; message?: string; error?: { code: string; message: string } };
-        if (recordType === "exchange") {
-          voidRes = await voidExchangeTransaction(recordId, reason, voidedBy);
-        } else if (recordType === "expense") {
-          voidRes = await voidExpenseTransaction(recordId, reason);
-        } else if (recordType === "ppob") {
-          voidRes = await voidPpobProfitRecord(recordId, reason);
-        } else {
-          return {
-            success: false,
-            error: {
-              code: "UNSUPPORTED_VOID",
-              message: "Item ini hanya bisa dibalikkan melalui penyesuaian saldo atau edit data terkait.",
-            },
-          };
-        }
+        const voidRes = await executeAiRecordCancellation({
+          recordType: body.recordType,
+          recordId: Number(body.recordId),
+          reason,
+          voidedBy,
+          unsupportedMessage: "Item ini hanya bisa dibalikkan melalui penyesuaian saldo atau edit data terkait.",
+        });
 
         if (!voidRes.success) return voidRes;
 
@@ -1308,25 +1328,13 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         const user = await resolveRequestUser(headers);
         const voidedBy = user ? `${user.name} (${user.role.toUpperCase()})` : "Kasir AI";
         const reason = (body.reason || "Dibatalkan via Asisten AI").trim();
-        const recordType = body.recordType;
-        const recordId = Number(body.recordId);
-
-        let voidRes: { success: boolean; message?: string; error?: { code: string; message: string } };
-        if (recordType === "exchange") {
-          voidRes = await voidExchangeTransaction(recordId, reason, voidedBy);
-        } else if (recordType === "expense") {
-          voidRes = await voidExpenseTransaction(recordId, reason);
-        } else if (recordType === "ppob") {
-          voidRes = await voidPpobProfitRecord(recordId, reason);
-        } else {
-          return {
-            success: false,
-            error: {
-              code: "UNSUPPORTED_VOID",
-              message: "Tipe transaksi ini hanya bisa dibalikkan melalui transfer balik / penyesuaian rekening.",
-            },
-          };
-        }
+        const voidRes = await executeAiRecordCancellation({
+          recordType: body.recordType,
+          recordId: Number(body.recordId),
+          reason,
+          voidedBy,
+          unsupportedMessage: "Tipe transaksi ini hanya bisa dibalikkan melalui transfer balik / penyesuaian rekening.",
+        });
 
         if (!voidRes.success) {
           return voidRes;

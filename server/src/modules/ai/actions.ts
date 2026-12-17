@@ -119,6 +119,11 @@ function fmtSignedRp(val: number): string {
   return `${n > 0 ? "+" : "-"}Rp ${Math.abs(n).toLocaleString("id-ID")}`;
 }
 
+/** Strips parenthetical "(VOID)" labels from shared service messages shown in AI Chat. */
+export function sanitizeAiCancelText(text: string): string {
+  return text.replace(/\s*\(VOID\)/gi, "");
+}
+
 export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
   const db = await getDb();
   const [
@@ -1117,9 +1122,9 @@ export async function buildVerifiedActionPlan(
         null;
 
       if (!matchEx) {
-        errors.push("Transaksi tukar saldo yang akan di-VOID tidak ditemukan.");
+        errors.push("Transaksi tukar saldo yang akan dibatalkan tidak ditemukan.");
       } else if (matchEx.is_voided) {
-        errors.push(`Transaksi ${matchEx.reference_no} sudah pernah di-VOID sebelumnya.`);
+        errors.push(`Transaksi ${matchEx.reference_no} sudah pernah dibatalkan sebelumnya.`);
       } else {
         details.push(
           { label: "No. Ref", value: matchEx.reference_no, tone: "danger" },
@@ -1135,9 +1140,9 @@ export async function buildVerifiedActionPlan(
         itemId,
         index: i + 1,
         type: "void_exchange",
-        badge: "VOID Transaksi",
+        badge: "Batal Transaksi",
         tone: "danger",
-        title: `Batalkan (VOID): ${matchEx?.reference_no || raw.referenceNo || `#${raw.recordId || "?"}`}`,
+        title: `Batalkan Transaksi: ${matchEx?.reference_no || raw.referenceNo || `#${raw.recordId || "?"}`}`,
         subtitle: `Alasan: ${reason} • Saldo semua rekening dikembalikan tepat seperti semula`,
         enabled: true,
         isDestructive: true,
@@ -1164,7 +1169,7 @@ export async function buildVerifiedActionPlan(
       if (!matchExp) {
         errors.push("Data pengeluaran yang akan dibatalkan tidak ditemukan.");
       } else if (matchExp.is_voided) {
-        errors.push(`Pengeluaran #${matchExp.id} sudah pernah di-VOID sebelumnya.`);
+        errors.push(`Pengeluaran #${matchExp.id} sudah pernah dibatalkan sebelumnya.`);
       } else {
         details.push(
           { label: "ID / Kategori", value: `EXP-${matchExp.id} (${matchExp.category})`, tone: "danger" },
@@ -1179,7 +1184,7 @@ export async function buildVerifiedActionPlan(
         itemId,
         index: i + 1,
         type: "void_expense",
-        badge: "VOID Pengeluaran",
+        badge: "Batal Pengeluaran",
         tone: "danger",
         title: `Batalkan Pengeluaran: EXP-${matchExp?.id || raw.recordId || "?"}`,
         subtitle: `Alasan: ${reason} • Saldo rekening dikembalikan otomatis`,
@@ -2680,8 +2685,8 @@ export async function executeActionPlan(
       // 10. VOID Exchange / Expense
       if (item.type === "void_exchange") {
         const voidedBy = user ? `${user.name} (${user.role.toUpperCase()})` : "Asisten AI";
-        const res = await voidExchangeTransaction(Number(p.recordId), String(p.reason || "VOID via AI"), voidedBy);
-        if (!res.success) throw new Error(res.error?.message || "Gagal VOID transaksi");
+        const res = await voidExchangeTransaction(Number(p.recordId), String(p.reason || "Dibatalkan via Asisten AI"), voidedBy);
+        if (!res.success) throw new Error(sanitizeAiCancelText(res.error?.message || "Gagal membatalkan transaksi"));
         committedCount++;
         updatedItems.push({
           ...item,
@@ -2690,7 +2695,7 @@ export async function executeActionPlan(
             referenceNo: String(p.referenceNo || `EX-${p.recordId}`),
             recordId: Number(p.recordId),
             recordType: "other",
-            message: res.message || "Transaksi berhasil di-VOID & saldo dikembalikan",
+            message: sanitizeAiCancelText(res.message || "Transaksi berhasil dibatalkan & saldo dikembalikan"),
             committedAt: now,
           },
         });
@@ -2698,8 +2703,8 @@ export async function executeActionPlan(
       }
 
       if (item.type === "void_expense") {
-        const res = await voidExpenseTransaction(Number(p.recordId), String(p.reason || "VOID via AI"));
-        if (!res.success) throw new Error(res.error?.message || "Gagal VOID pengeluaran");
+        const res = await voidExpenseTransaction(Number(p.recordId), String(p.reason || "Dibatalkan via Asisten AI"));
+        if (!res.success) throw new Error(sanitizeAiCancelText(res.error?.message || "Gagal membatalkan pengeluaran"));
         committedCount++;
         updatedItems.push({
           ...item,
@@ -2708,7 +2713,7 @@ export async function executeActionPlan(
             referenceNo: `EXP-${p.recordId}`,
             recordId: Number(p.recordId),
             recordType: "other",
-            message: res.message || "Pengeluaran berhasil di-VOID & saldo dikembalikan",
+            message: sanitizeAiCancelText(res.message || "Pengeluaran berhasil dibatalkan & saldo dikembalikan"),
             committedAt: now,
           },
         });

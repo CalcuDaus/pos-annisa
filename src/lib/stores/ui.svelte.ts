@@ -2,6 +2,7 @@
 let isSidebarOpen = $state(false);
 let isAiDrawerOpen = $state(false);
 let dataVersion = $state(0);
+let isRefreshing = $state(false);
 
 export const ui = {
   get isSidebarOpen() {
@@ -43,5 +44,12 @@ export const ui = {
   },
   notifyDataChanged() {
     dataVersion += 1;
+  },
+
+  get isRefreshing() {
+    return isRefreshing;
+  },
+  setRefreshing(val: boolean) {
+    isRefreshing = val;
   },
 };
