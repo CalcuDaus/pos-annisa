@@ -513,6 +513,39 @@
     }
   }
 
+  let latestPendingConfirmMsg = $derived.by(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.payload?.kind === "plan" && m.payload.plan?.status === "draft") {
+        const plan = m.payload.plan;
+        const runnable = (plan.items || []).filter((it: any) => it.enabled && it.canExecute).length;
+        if (runnable > 0) {
+          return { kind: "plan" as const, msg: m };
+        }
+      }
+      if (m.payload?.kind === "draft" && m.payload.draft?.status === "draft") {
+        const draft = m.payload.draft;
+        if (draft.canCommit) {
+          return { kind: "draft" as const, msg: m };
+        }
+      }
+    }
+    return null;
+  });
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key !== "Enter" || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (!latestPendingConfirmMsg || isSending || committingId || updatingPreviewId !== null) return;
+    if (typeof document !== "undefined" && document.querySelector(".swal2-container")) return;
+
+    e.preventDefault();
+    if (latestPendingConfirmMsg.kind === "plan") {
+      commitPlan(latestPendingConfirmMsg.msg);
+    } else {
+      commitDraft(latestPendingConfirmMsg.msg);
+    }
+  }
+
   function handleComposerKeydown(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -722,6 +755,8 @@
     loadHistory();
   });
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="ai-chat-shell" class:is-drawer={mode === "drawer"}>
   <!-- HEADER -->
@@ -1099,6 +1134,7 @@
                       class="btn btn-primary btn-sm"
                       disabled={runnableCount === 0 || committingId === plan.planId}
                       onclick={() => commitPlan(msg)}
+                      title="Konfirmasi & Jalankan (Shift+Enter)"
                     >
                       <CheckCircle2 size={14} />
                       {committingId === plan.planId
@@ -1106,6 +1142,9 @@
                         : plan.items.length > 1
                           ? `Konfirmasi & Jalankan (${runnableCount} Aksi)`
                           : "Konfirmasi & Jalankan"}
+                      {#if latestPendingConfirmMsg?.msg.id === msg.id && committingId !== plan.planId}
+                        <kbd class="shortcut-kbd">Shift+↵</kbd>
+                      {/if}
                     </button>
 
                     <button
@@ -1412,9 +1451,13 @@
                       class="btn btn-primary btn-sm"
                       disabled={!draft.canCommit || committingId === draft.draftId || updatingPreviewId === msg.id}
                       onclick={() => commitDraft(msg)}
+                      title="Konfirmasi & Simpan (Shift+Enter)"
                     >
                       <CheckCircle2 size={14} />
                       {committingId === draft.draftId ? "Menyimpan..." : "Konfirmasi & Simpan"}
+                      {#if latestPendingConfirmMsg?.msg.id === msg.id && committingId !== draft.draftId}
+                        <kbd class="shortcut-kbd">Shift+↵</kbd>
+                      {/if}
                     </button>
 
                     <button
@@ -3178,6 +3221,28 @@
     .voice-btn, .send-btn {
       width: 36px;
       height: 36px;
+    }
+  }
+
+  .shortcut-kbd {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 0.64rem;
+    font-weight: 700;
+    line-height: 1;
+    padding: 0.16rem 0.36rem;
+    margin-left: 0.28rem;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: #fff;
+    letter-spacing: 0.01em;
+  }
+
+  @media (max-width: 768px) {
+    .shortcut-kbd {
+      display: none;
     }
   }
 </style>
