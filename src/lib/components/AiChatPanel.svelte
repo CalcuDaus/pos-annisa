@@ -1073,7 +1073,7 @@
                             {item.result.referenceNo ? `Ref: ${item.result.referenceNo}` : "Tersimpan"}
                             {#if item.result.message} • {item.result.message}{/if}
                           </span>
-                          {#if item.result.recordType === "exchange" || item.result.recordType === "expense" || item.result.recordType === "ppob"}
+                          {#if item.result.recordType === "exchange" || item.result.recordType === "transfer" || item.result.recordType === "expense" || item.result.recordType === "ppob"}
                             <button
                               type="button"
                               class="btn btn-danger-outline btn-xs"
@@ -1445,7 +1445,7 @@
                       >
                         <Share2 size={13} /> WA
                       </button>
-                      {#if draft.committedResult?.recordType === "exchange" || draft.committedResult?.recordType === "expense"}
+                      {#if draft.committedResult?.recordType === "exchange" || draft.committedResult?.recordType === "transfer" || draft.committedResult?.recordType === "expense"}
                         <button
                           type="button"
                           class="btn btn-danger-outline btn-sm"

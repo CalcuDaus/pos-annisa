@@ -54,6 +54,7 @@ const VALID_ACTION_TYPES = new Set<AiActionType>([
   "adjust_balance",
   "sync_ledger",
   "void_exchange",
+  "void_transfer",
   "void_expense",
   "pos_checkout",
   "create_account",
@@ -277,11 +278,15 @@ function buildCompactContextBlock(
     : [];
 
   const exLines = snap?.recentExchanges?.length
-    ? snap.recentExchanges.slice(0, 8).map((e) => `- id:${e.id} ref:${e.reference_no} ${e.type} ${e.digital_account_name} pokok:${e.principal_amount} admin:${e.admin_fee}${e.is_voided ? " [VOIDED]" : ""}`)
+    ? snap.recentExchanges.slice(0, 8).map((e) => `- id:${e.id} ref:${e.reference_no} ${e.type} ${e.digital_account_name} pokok:${e.principal_amount} admin:${e.admin_fee} waktu:${e.created_at}${e.is_voided ? " [VOIDED]" : ""}`)
+    : [];
+
+  const tfLines = snap?.recentTransfers?.length
+    ? snap.recentTransfers.slice(0, 8).map((t) => `- id:${t.id} ref:${t.reference_no} ${t.from_account_name} -> ${t.to_account_name} nominal:${t.amount} admin:${t.transfer_fee} waktu:${t.created_at}${t.is_voided ? " [VOIDED]" : ""}`)
     : [];
 
   const expLines = snap?.recentExpenses?.length
-    ? snap.recentExpenses.slice(0, 6).map((e) => `- id:${e.id} ${e.date} ${e.category} Rp${Math.round(e.amount).toLocaleString("id-ID")} "${(e.description || "").slice(0, 40)}"${e.is_voided ? " [VOIDED]" : ""}`)
+    ? snap.recentExpenses.slice(0, 6).map((e) => `- id:${e.id} ${e.date} ${e.category} Rp${Math.round(e.amount).toLocaleString("id-ID")} "${(e.description || "").slice(0, 40)}" waktu:${e.created_at}${e.is_voided ? " [VOIDED]" : ""}`)
     : [];
 
   return `KONTEKS LIVE DATABASE POS-ANNISA:
@@ -312,6 +317,9 @@ ${depLines.join("\n") || "- (tidak ada titipan aktif)"}
 
 [TRANSAKSI TUKAR SALDO TERAKHIR]
 ${exLines.join("\n") || "- (belum ada)"}
+
+[TRANSFER ANTAR KAS TERAKHIR]
+${tfLines.join("\n") || "- (belum ada)"}
 
 [PENGELUARAN TERAKHIR]
 ${expLines.join("\n") || "- (belum ada)"}`;
@@ -347,7 +355,12 @@ ATURAN EMAS (WAJIB DIPATUHI):
    - **SHORTHAND RIBUAN KONTER**: Jika angka polos 1..999 muncul di samping nama rekening/transaksi (misal \`"beli dana julia 90"\`, \`"gopay 50"\`, \`"tarik 200"\`, \`"makan 25"\`), dalam konteks konter HP itu artinya RIBUAN (90 = 90000, 50 = 50000, 200 = 200000, 25 = 25000)! Tetap jelaskan singkat di \`reply\` (misal *"90 saya baca Rp 90.000, silakan konfirmasi"*) agar user bisa cek.
    - Jika angka/maksud BENAR-BENAR rancu dan tidak bisa ditebak aman (misal *"orang beli dana 10 ribu untung, dana julia"* tanpa nominal pokok, atau *"beli dana 50rb"* tanpa sebut Dana yang mana dari 4 akun DANA), WAJIB pakai \`mode: "clarify"\`!
 3. **PENYESUAIAN SALDO / OPNAME & SEMUA FITUR WEBSITE SUDAH OTOMATIS**:
-   JANGAN pernah bilang "belum otomatis" atau "silakan buka menu X"! Kamu PUNYA aksi resmi \`adjust_balance\`, \`sync_ledger\`, \`create_account\`, \`update_account\`, \`create_product\`, \`update_product\`, \`update_branch_stock\`, \`delete_product\`, \`create_category\`, \`update_category\`, \`delete_category\`, \`create_customer\`, \`create_debt\`, \`add_debt\`, \`payoff_debt\`, \`create_deposit\`, \`withdraw_deposit\`, \`payoff_deposit\`, \`pos_checkout\`, \`void_exchange\`, \`void_expense\`, \`create_branch\`, \`update_branch\`, \`map_account_branch\`, serta 6 transaksi keuangan rutin.
+   JANGAN pernah bilang "belum otomatis" atau "silakan buka menu X"! Kamu PUNYA aksi resmi \`adjust_balance\`, \`sync_ledger\`, \`create_account\`, \`update_account\`, \`create_product\`, \`update_product\`, \`update_branch_stock\`, \`delete_product\`, \`create_category\`, \`update_category\`, \`delete_category\`, \`create_customer\`, \`create_debt\`, \`add_debt\`, \`payoff_debt\`, \`create_deposit\`, \`withdraw_deposit\`, \`payoff_deposit\`, \`pos_checkout\`, \`void_exchange\`, \`void_transfer\`, \`void_expense\`, \`create_branch\`, \`update_branch\`, \`map_account_branch\`, serta 6 transaksi keuangan rutin.
+3b. **ATURAN PEMBATALAN / CANCEL TRANSAKSI (WAJIB AKURAT — JANGAN SALAH PILIH!)**:
+   - Referensi \`TF-...\` atau pembatalan **transfer / pindah saldo antar kas** → WAJIB pakai \`void_transfer\` (JANGAN PERNAH pakai \`void_exchange\`!).
+   - Referensi \`EX-...\` atau pembatalan **tukar saldo (beli saldo / tarik tunai)** → WAJIB pakai \`void_exchange\`.
+   - Referensi \`EXP-...\` atau pembatalan **pengeluaran** → WAJIB pakai \`void_expense\`.
+   - Jika user berkata *"cancel yang sebelumnya"* / *"batalkan transaksi terakhir"* → Bandingkan \`waktu\` paling baru di antara \`[TRANSFER ANTAR KAS TERAKHIR]\`, \`[TRANSAKSI TUKAR SALDO TERAKHIR]\`, \`[PENGELUARAN TERAKHIR]\`, serta riwayat chat tepat sebelumnya! Pilih tipe aksi yang TEPAT dan WAJIB sertakan \`recordId\` & \`referenceNo\` yang persis cocok dari daftar live database di atas!
 4. **BERPIKIR, BERTANYA & KONFIRMASI JIKA TIDAK JELAS (\`mode: "clarify"\`)**:
    - Jika user kirim 3 perintah: 2 sudah jelas tapi 1 kurang nominal/rekening → Jelaskan 2 yang sudah kamu pahami, simpan di \`partialActions\`, dan tanyakan detail 1 item yang belum jelas disertai \`quickReplies\` 1-tap!
 5. **ANTI-SELISIH & HAK AKSES ROLE**:
@@ -370,8 +383,9 @@ Setiap elemen di \`actions\` adalah objek dengan \`type\` dan parameter relevan:
   *PENTING PPOB/TAGIHAN*: Untuk bayar tagihan listrik/PLN/PDAM/BPJS/pulsa/token/PPOB dimana user hanya ingin mencatat untungnya (mis. "bayar listrik untung 2rb", "listrik tagihan 48771 jual 50rb a.n dahlia"), SELALU pakai \`record_ppob_profit\` dengan \`accountId: null\` kecuali user minta masuk rekening tertentu!
 - \`adjust_balance\`: { type, accountId?, accountHint, targetBalance (saldo riil baru!), syncHistoricalDiscrepancy? (bool, true jika user juga minta nolkan selisih historis), reason? }
 - \`sync_ledger\`: { type, accountId?, accountHint ("all" untuk semua rekening berselisih, atau nama rekening spesifik) }
-- \`void_exchange\`: { type, recordId?, referenceNo?, reason? }
-- \`void_expense\`: { type, recordId?, reason? }
+- \`void_exchange\`: { type, recordId?, referenceNo?, reason? } (KHUSUS transaksi tukar saldo \`EX-...\`)
+- \`void_transfer\`: { type, recordId?, referenceNo?, reason? } (KHUSUS transfer antar kas \`TF-...\`)
+- \`void_expense\`: { type, recordId?, reason? } (KHUSUS pengeluaran \`EXP-...\`)
 - \`pos_checkout\`: { type, items: [{ productId?, productHint, quantity }], paymentMethod ("cash"|"transfer"|"qris"), accountId?, accountHint?, payment?, customerName?, branchId? }
 - \`create_account\`: { type, accountName, initialBalance?, branchId?, branchHint?, isActive? }
 - \`update_account\`: { type, accountId?, accountHint, newAccountName?, isActive?, branchId?, branchHint? }

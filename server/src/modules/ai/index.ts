@@ -8,6 +8,7 @@ import {
   executeAccountTransfer,
   executeCashInTransaction,
   mapAccountRow,
+  voidAccountTransfer,
 } from "../accounts";
 import { executeExchangeTransaction, voidExchangeTransaction, voidPpobProfitRecord } from "../exchanges";
 import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
@@ -161,6 +162,8 @@ async function executeAiRecordCancellation(params: {
   let res: { success: boolean; message?: string; error?: { code: string; message: string } };
   if (params.recordType === "exchange") {
     res = await voidExchangeTransaction(params.recordId, params.reason, params.voidedBy);
+  } else if (params.recordType === "transfer") {
+    res = await voidAccountTransfer(params.recordId, params.reason, params.voidedBy);
   } else if (params.recordType === "expense") {
     res = await voidExpenseTransaction(params.recordId, params.reason);
   } else if (params.recordType === "ppob") {
@@ -1309,7 +1312,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
     },
     {
       body: t.Object({
-        recordType: t.Union([t.Literal("exchange"), t.Literal("expense"), t.Literal("ppob")]),
+        recordType: t.Union([t.Literal("exchange"), t.Literal("transfer"), t.Literal("expense"), t.Literal("ppob")]),
         recordId: t.Numeric(),
         itemId: t.String(),
         reason: t.Optional(t.String()),

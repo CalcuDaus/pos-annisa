@@ -22,6 +22,7 @@ import {
   executeCashInTransaction,
   executeCreateAccount,
   mapAccountRow,
+  voidAccountTransfer,
 } from "../accounts";
 import { executeExchangeTransaction, executePpobProfitRecord, voidExchangeTransaction } from "../exchanges";
 import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
@@ -97,6 +98,21 @@ export interface SnapshotRecentExpense {
   created_at: string;
 }
 
+export interface SnapshotRecentTransfer {
+  id: number;
+  reference_no: string;
+  from_account_id: number;
+  to_account_id: number;
+  from_account_name: string;
+  to_account_name: string;
+  amount: number;
+  transfer_fee: number;
+  total_deducted: number;
+  note: string | null;
+  is_voided: boolean;
+  created_at: string;
+}
+
 export interface FullWebsiteSnapshot {
   accounts: SnapshotAccount[];
   branches: BranchRecord[];
@@ -106,6 +122,7 @@ export interface FullWebsiteSnapshot {
   debts: SnapshotDebt[];
   deposits: SnapshotDeposit[];
   recentExchanges: SnapshotRecentExchange[];
+  recentTransfers: SnapshotRecentTransfer[];
   recentExpenses: SnapshotRecentExpense[];
 }
 
@@ -137,6 +154,7 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
     debtRes,
     depRes,
     exRes,
+    tfRes,
     expRes,
   ] = await Promise.all([
     db.execute("SELECT * FROM accounts ORDER BY id ASC"),
@@ -179,6 +197,14 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
        LEFT JOIN accounts da ON da.id = e.digital_account_id
        LEFT JOIN accounts ca ON ca.id = e.cash_account_id
        ORDER BY e.id DESC LIMIT 12`
+    ),
+    db.execute(
+      `SELECT t.id, t.reference_no, t.from_account_id, t.to_account_id, t.amount, t.transfer_fee, t.total_deducted, t.note, t.created_at,
+              fa.account_name AS from_name, ta.account_name AS to_name
+       FROM account_transfers t
+       LEFT JOIN accounts fa ON fa.id = t.from_account_id
+       LEFT JOIN accounts ta ON ta.id = t.to_account_id
+       ORDER BY t.id DESC LIMIT 12`
     ),
     db.execute(
       `SELECT ex.id, ex.date, ex.category, ex.amount, ex.description, ex.created_at, a.account_name
@@ -267,6 +293,21 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
     created_at: toStr(r.created_at),
   }));
 
+  const recentTransfers: SnapshotRecentTransfer[] = tfRes.rows.map((r) => ({
+    id: toNum(r.id),
+    reference_no: toStr(r.reference_no),
+    from_account_id: toNum(r.from_account_id),
+    to_account_id: toNum(r.to_account_id),
+    from_account_name: toStr(r.from_name, "Rekening Asal"),
+    to_account_name: toStr(r.to_name, "Rekening Tujuan"),
+    amount: toNum(r.amount),
+    transfer_fee: toNum(r.transfer_fee),
+    total_deducted: toNum(r.total_deducted),
+    note: toNullableStr(r.note),
+    is_voided: isVoidedNote(toNullableStr(r.note)),
+    created_at: toStr(r.created_at),
+  }));
+
   const recentExpenses: SnapshotRecentExpense[] = expRes.rows.map((r) => ({
     id: toNum(r.id),
     date: toStr(r.date),
@@ -287,6 +328,7 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
     debts,
     deposits,
     recentExchanges,
+    recentTransfers,
     recentExpenses,
   };
 }
@@ -465,7 +507,7 @@ function suggestRouteForActions(items: ActionPlanItem[]): SuggestedRoute | undef
   if (first === "exchange_cash_to_digital" || first === "exchange_digital_to_cash" || first === "void_exchange" || first === "record_ppob_profit") {
     return { label: "Buka Tukar Saldo & PPOB", path: "/exchanges" };
   }
-  if (first === "transfer") return { label: "Buka Transfer Kas", path: "/transfers" };
+  if (first === "transfer" || first === "void_transfer") return { label: "Buka Transfer Kas", path: "/transfers" };
   if (first === "expense" || first === "void_expense") return { label: "Buka Pengeluaran", path: "/expenses" };
   if (first === "create_product" || first === "update_product" || first === "update_branch_stock" || first === "delete_product") {
     return { label: "Buka Produk & Stok", path: "/products" };
@@ -509,6 +551,7 @@ export async function buildVerifiedActionPlan(
   const vDebts: SnapshotDebt[] = snapshot.debts.map((d) => ({ ...d }));
   const vDeposits: SnapshotDeposit[] = snapshot.deposits.map((d) => ({ ...d }));
   const vExchanges: SnapshotRecentExchange[] = snapshot.recentExchanges.map((e) => ({ ...e }));
+  const vTransfers: SnapshotRecentTransfer[] = (snapshot.recentTransfers || []).map((t) => ({ ...t }));
   const vExpenses: SnapshotRecentExpense[] = snapshot.recentExpenses.map((e) => ({ ...e }));
 
   let tempIdSeq = -1000;
@@ -1110,19 +1153,130 @@ export async function buildVerifiedActionPlan(
     }
 
     // =========================================================================
-    // E. VOID EXCHANGE / EXPENSE
+    // E. VOID EXCHANGE / TRANSFER / EXPENSE
     // =========================================================================
-    if (raw.type === "void_exchange") {
+    const rawRefUpper = (raw.referenceNo || "").trim().toUpperCase();
+    const effectiveVoidType =
+      raw.type === "void_exchange" && (rawRefUpper.startsWith("TF-") || rawRefUpper.startsWith("TRF-"))
+        ? "void_transfer"
+        : raw.type === "void_transfer" && rawRefUpper.startsWith("EX-")
+          ? "void_exchange"
+          : raw.type;
+
+    if (effectiveVoidType === "void_transfer") {
+      const hasExplicitRef = Boolean(raw.recordId || raw.referenceNo);
+      const matchTf =
+        (raw.recordId ? vTransfers.find((t) => t.id === Number(raw.recordId)) : null) ||
+        (raw.referenceNo
+          ? vTransfers.find((t) => t.reference_no.toLowerCase() === raw.referenceNo!.trim().toLowerCase())
+          : null) ||
+        (!hasExplicitRef ? vTransfers.find((t) => !t.is_voided) : null) ||
+        null;
+
+      if (!matchTf) {
+        errors.push(
+          hasExplicitRef
+            ? `Transaksi transfer "${raw.referenceNo || `#${raw.recordId}`}" tidak ditemukan di riwayat terbaru.`
+            : "Transaksi transfer antar kas yang akan dibatalkan tidak ditemukan."
+        );
+      } else if (matchTf.is_voided) {
+        errors.push(`Transfer ${matchTf.reference_no} sudah pernah dibatalkan sebelumnya.`);
+      } else {
+        const fromAcc = vAccounts.find((a) => a.id === matchTf.from_account_id);
+        const toAcc = vAccounts.find((a) => a.id === matchTf.to_account_id);
+        const refundSender = matchTf.total_deducted || matchTf.amount + matchTf.transfer_fee;
+
+        if (toAcc && toAcc.balance < matchTf.amount) {
+          errors.push(
+            `Saldo ${toAcc.account_name} (${fmtRp(toAcc.balance)}) tidak cukup untuk membatalkan transfer ${matchTf.reference_no} (butuh ${fmtRp(matchTf.amount)}).`
+          );
+        } else {
+          if (fromAcc) {
+            const before = fromAcc.balance;
+            const after = before + refundSender;
+            impacts.push({
+              accountId: fromAcc.id,
+              accountName: fromAcc.account_name,
+              role: "source",
+              before,
+              delta: refundSender,
+              after,
+            });
+            fromAcc.balance = after;
+            fromAcc.ledgerBalance += refundSender;
+          }
+          if (toAcc) {
+            const before = toAcc.balance;
+            const after = before - matchTf.amount;
+            impacts.push({
+              accountId: toAcc.id,
+              accountName: toAcc.account_name,
+              role: "target",
+              before,
+              delta: -matchTf.amount,
+              after,
+            });
+            toAcc.balance = after;
+            toAcc.ledgerBalance -= matchTf.amount;
+          }
+          details.push(
+            { label: "No. Ref", value: matchTf.reference_no, tone: "danger" },
+            { label: "Jenis", value: "Transfer Antar Kas" },
+            {
+              label: "Nominal / Admin",
+              value: `${fmtRp(matchTf.amount)} / ${fmtRp(matchTf.transfer_fee)}`,
+            },
+            { label: "Rekening", value: `${matchTf.from_account_name} → ${matchTf.to_account_name}` }
+          );
+          matchTf.is_voided = true;
+        }
+      }
+
+      const reason = (raw.reason || raw.note || "Dibatalkan via Asisten AI").trim();
+      items.push({
+        itemId,
+        index: i + 1,
+        type: "void_transfer",
+        badge: "Batal Transfer",
+        tone: "danger",
+        title: `Batalkan Transfer: ${matchTf?.reference_no || raw.referenceNo || `#${raw.recordId || "?"}`}`,
+        subtitle: `Alasan: ${reason} • Saldo pengirim & penerima dikembalikan tepat seperti semula`,
+        enabled: true,
+        isDestructive: true,
+        params: {
+          recordId: matchTf?.id ?? raw.recordId ?? null,
+          referenceNo: matchTf?.reference_no ?? raw.referenceNo ?? null,
+          reason,
+        },
+        rawAction: { ...raw, type: "void_transfer" },
+        impacts,
+        details,
+        profitImpact: matchTf ? matchTf.transfer_fee : 0,
+        selisih: 0,
+        warnings,
+        errors,
+        canExecute: errors.length === 0,
+        status: "pending",
+      });
+      continue;
+    }
+
+    if (effectiveVoidType === "void_exchange") {
+      const hasExplicitRef = Boolean(raw.recordId || raw.referenceNo);
       const matchEx =
         (raw.recordId ? vExchanges.find((e) => e.id === Number(raw.recordId)) : null) ||
         (raw.referenceNo
           ? vExchanges.find((e) => e.reference_no.toLowerCase() === raw.referenceNo!.trim().toLowerCase())
           : null) ||
-        vExchanges.find((e) => !e.is_voided) ||
+        (!hasExplicitRef ? vExchanges.find((e) => !e.is_voided) : null) ||
         null;
 
       if (!matchEx) {
-        errors.push("Transaksi tukar saldo yang akan dibatalkan tidak ditemukan.");
+        errors.push(
+          hasExplicitRef
+            ? `Transaksi tukar saldo "${raw.referenceNo || `#${raw.recordId}`}" tidak ditemukan di riwayat terbaru.`
+            : "Transaksi tukar saldo yang akan dibatalkan tidak ditemukan."
+        );
       } else if (matchEx.is_voided) {
         errors.push(`Transaksi ${matchEx.reference_no} sudah pernah dibatalkan sebelumnya.`);
       } else {
@@ -1160,14 +1314,19 @@ export async function buildVerifiedActionPlan(
       continue;
     }
 
-    if (raw.type === "void_expense") {
+    if (effectiveVoidType === "void_expense") {
+      const hasExplicitId = Boolean(raw.recordId);
       const matchExp =
         (raw.recordId ? vExpenses.find((e) => e.id === Number(raw.recordId)) : null) ||
-        vExpenses.find((e) => !e.is_voided) ||
+        (!hasExplicitId ? vExpenses.find((e) => !e.is_voided) : null) ||
         null;
 
       if (!matchExp) {
-        errors.push("Data pengeluaran yang akan dibatalkan tidak ditemukan.");
+        errors.push(
+          hasExplicitId
+            ? `Data pengeluaran #${raw.recordId} tidak ditemukan di riwayat terbaru.`
+            : "Data pengeluaran yang akan dibatalkan tidak ditemukan."
+        );
       } else if (matchExp.is_voided) {
         errors.push(`Pengeluaran #${matchExp.id} sudah pernah dibatalkan sebelumnya.`);
       } else {
@@ -2682,7 +2841,26 @@ export async function executeActionPlan(
         continue;
       }
 
-      // 10. VOID Exchange / Expense
+      // 10. VOID Exchange / Transfer / Expense
+      if (item.type === "void_transfer") {
+        const voidedBy = user ? `${user.name} (${user.role.toUpperCase()})` : "Asisten AI";
+        const res = await voidAccountTransfer(Number(p.recordId), String(p.reason || "Dibatalkan via Asisten AI"), voidedBy);
+        if (!res.success) throw new Error(sanitizeAiCancelText(res.error?.message || "Gagal membatalkan transfer"));
+        committedCount++;
+        updatedItems.push({
+          ...item,
+          status: "committed",
+          result: {
+            referenceNo: String(p.referenceNo || `TF-${p.recordId}`),
+            recordId: Number(p.recordId),
+            recordType: "other",
+            message: sanitizeAiCancelText(res.message || "Transfer berhasil dibatalkan & saldo dikembalikan"),
+            committedAt: now,
+          },
+        });
+        continue;
+      }
+
       if (item.type === "void_exchange") {
         const voidedBy = user ? `${user.name} (${user.role.toUpperCase()})` : "Asisten AI";
         const res = await voidExchangeTransaction(Number(p.recordId), String(p.reason || "Dibatalkan via Asisten AI"), voidedBy);

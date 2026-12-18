@@ -30,6 +30,7 @@ export type AiActionType =
   | "adjust_balance"
   | "sync_ledger"
   | "void_exchange"
+  | "void_transfer"
   | "void_expense"
   | "pos_checkout"
   // Rekening & Kas

@@ -13,6 +13,7 @@ import {
   checkIdempotency,
   getWibDateString,
   isCashAccountName,
+  isVoidedNote,
   saveIdempotency,
 } from "../../config/accounting";
 import type { AccountRecord, BranchRecord, MutationType } from "../../types/models";
@@ -221,6 +222,173 @@ export async function executeAccountTransfer(input: ExecuteTransferInput): Promi
     await saveIdempotency(tx, input.clientTxId, result);
     await tx.commit();
     return result;
+  } catch (err) {
+    await tx.rollback();
+    return { success: false, error: formatDbError(err) };
+  }
+}
+
+export async function voidAccountTransfer(
+  id: number,
+  reason: string,
+  voidedBy: string
+): Promise<{
+  success: boolean;
+  message?: string;
+  data?: { id: number; reference_no: string; note: string };
+  error?: { code: string; message: string };
+}> {
+  if (!isDbConfigured()) {
+    return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum terkonfigurasi" } };
+  }
+
+  const trimmedReason = (reason || "").trim();
+  if (!trimmedReason || trimmedReason.length < 3) {
+    return {
+      success: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Alasan pembatalan wajib diisi minimal 3 karakter!",
+      },
+    };
+  }
+
+  const db = await getDb();
+  const tx = await db.transaction("write");
+
+  try {
+    const tfRes = await tx.execute({
+      sql: `SELECT t.*, fa.account_name AS from_name, ta.account_name AS to_name
+            FROM account_transfers t
+            LEFT JOIN accounts fa ON fa.id = t.from_account_id
+            LEFT JOIN accounts ta ON ta.id = t.to_account_id
+            WHERE t.id = ? LIMIT 1`,
+      args: [id],
+    });
+
+    if (!tfRes.rows[0]) {
+      await tx.rollback();
+      return { success: false, error: { code: "NOT_FOUND", message: "Transaksi transfer tidak ditemukan" } };
+    }
+
+    const row = tfRes.rows[0] as Record<string, unknown>;
+    const refNo = toStr(row.reference_no, `TF-${id}`);
+    const existingNote = toNullableStr(row.note);
+    if (isVoidedNote(existingNote)) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "ALREADY_VOIDED",
+          message: `Transfer ${refNo} sudah pernah dibatalkan sebelumnya!`,
+        },
+      };
+    }
+
+    const fromAccountId = toNum(row.from_account_id);
+    const toAccountId = toNum(row.to_account_id);
+    const amount = toNum(row.amount);
+    const transferFee = toNum(row.transfer_fee);
+    const totalDeducted = toNum(row.total_deducted) || amount + transferFee;
+
+    const [senderRes, receiverRes] = await Promise.all([
+      tx.execute({ sql: "SELECT id, account_name, balance FROM accounts WHERE id = ? LIMIT 1", args: [fromAccountId] }),
+      tx.execute({ sql: "SELECT id, account_name, balance FROM accounts WHERE id = ? LIMIT 1", args: [toAccountId] }),
+    ]);
+
+    if (!senderRes.rows[0] || !receiverRes.rows[0]) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "ACCOUNT_NOT_FOUND",
+          message: "Rekening terkait transaksi transfer ini sudah tidak ada atau tidak valid.",
+        },
+      };
+    }
+
+    const senderBal = toNum(senderRes.rows[0].balance);
+    const receiverBal = toNum(receiverRes.rows[0].balance);
+    const senderName = toStr(senderRes.rows[0].account_name, toStr(row.from_name, "Rekening Asal"));
+    const receiverName = toStr(receiverRes.rows[0].account_name, toStr(row.to_name, "Rekening Tujuan"));
+
+    const nextReceiverBal = receiverBal - amount;
+    if (nextReceiverBal < 0) {
+      await tx.rollback();
+      return {
+        success: false,
+        error: {
+          code: "INSUFFICIENT_FUNDS",
+          message: `Saldo ${receiverName} tidak cukup untuk membatalkan transfer ini (tersedia Rp ${receiverBal.toLocaleString("id-ID")}, butuh Rp ${amount.toLocaleString("id-ID")}).`,
+        },
+      };
+    }
+
+    const nextSenderBal = senderBal + totalDeducted;
+    const now = new Date().toISOString();
+
+    // 1. Kembalikan saldo pengirim (+totalDeducted)
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [nextSenderBal, now, fromAccountId],
+    });
+    await tx.execute({
+      sql: `INSERT INTO account_mutations
+            (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+            VALUES (?, 'in', ?, ?, 'transfer_void', ?, ?, ?)`,
+      args: [
+        fromAccountId,
+        totalDeducted,
+        nextSenderBal,
+        id,
+        `[VOID] Pengembalian Transfer ${refNo} dari ${receiverName} (${trimmedReason})`,
+        now,
+      ],
+    });
+
+    // 2. Tarik kembali saldo penerima (-amount)
+    await tx.execute({
+      sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
+      args: [nextReceiverBal, now, toAccountId],
+    });
+    await tx.execute({
+      sql: `INSERT INTO account_mutations
+            (account_id, mutation_type, amount, balance_after, reference_type, reference_id, note, created_at)
+            VALUES (?, 'out', ?, ?, 'transfer_void', ?, ?, ?)`,
+      args: [
+        toAccountId,
+        amount,
+        nextReceiverBal,
+        id,
+        `[VOID] Pembatalan Transfer ${refNo} ke ${senderName} (${trimmedReason})`,
+        now,
+      ],
+    });
+
+    // 3. Jika ada biaya admin transfer yang dicatat di tabel expenses, tandai [VOID] juga
+    if (transferFee > 0) {
+      await tx.execute({
+        sql: `UPDATE expenses
+              SET description = '[VOID] ' || COALESCE(description, '') || ' | Batal transfer ' || ?
+              WHERE description LIKE ? AND COALESCE(description, '') NOT LIKE '%[VOID]%'`,
+        args: [refNo, `%Biaya admin transfer ${refNo}%`],
+      });
+    }
+
+    // 4. Tandai catatan transfer sebagai [VOID]
+    const voidMarker = `[VOID oleh ${voidedBy}: ${trimmedReason}]`;
+    const updatedNote = existingNote ? `${existingNote} | ${voidMarker}` : voidMarker;
+    await tx.execute({
+      sql: "UPDATE account_transfers SET note = ? WHERE id = ?",
+      args: [updatedNote, id],
+    });
+
+    await tx.commit();
+    return {
+      success: true,
+      message: `Transfer ${refNo} (${senderName} → ${receiverName}) berhasil dibatalkan & saldo dikembalikan tepat seperti semula!`,
+      data: { id, reference_no: refNo, note: updatedNote },
+    };
   } catch (err) {
     await tx.rollback();
     return { success: false, error: formatDbError(err) };
