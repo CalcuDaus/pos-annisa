@@ -22,8 +22,8 @@ export interface SessionInfo {
   rememberMe: boolean;
 }
 
-// 30 menit batas waktu diam tanpa interaksi untuk keamanan kasir
-const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+// 4 jam batas waktu diam tanpa interaksi untuk keamanan kasir
+const IDLE_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 
 // Session timeout berdasarkan role
 const ADMIN_SESSION_TIMEOUT_MS = 60 * 60 * 1000; // 1 jam untuk admin
@@ -538,7 +538,7 @@ class AuthStore {
     console.warn("Sesi otomatis ditutup karena tidak ada aktivitas.");
     this.logout(
       false, 
-      "Sesi Anda telah ditutup otomatis demi keamanan toko karena tidak ada aktivitas selama 30 menit."
+      "Sesi Anda telah ditutup otomatis demi keamanan toko karena tidak ada aktivitas selama 4 jam."
     );
   }
 }
