@@ -116,10 +116,27 @@
     filteredAccounts.slice((safeAccountPage - 1) * accountsPerPage, safeAccountPage * accountsPerPage)
   );
   let previewAccounts = $derived(accounts.filter((a) => a.is_active).slice(0, 6));
+
+  function isCashAccountName(name: string): boolean {
+    const lower = (name || "").toLowerCase();
+    return (
+      lower.includes("kas") ||
+      lower.includes("tunai") ||
+      lower.includes("laci") ||
+      lower.includes("cash") ||
+      lower.includes("dompet fisik")
+    );
+  }
+
+  let activeAccounts = $derived(accounts.filter((a) => a.is_active));
+  let cashAccounts = $derived(activeAccounts.filter((a) => isCashAccountName(a.account_name || "")));
+  let nonCashAccounts = $derived(activeAccounts.filter((a) => !isCashAccountName(a.account_name || "")));
+  let totalCashBalance = $derived(cashAccounts.reduce((sum, a) => sum + Number(a.balance || 0), 0));
+  let totalNonCashBalance = $derived(nonCashAccounts.reduce((sum, a) => sum + Number(a.balance || 0), 0));
   let totalBalance = $derived(
-    accounts.filter((a) => a.is_active).reduce((sum, a) => sum + Number(a.balance || 0), 0)
+    activeAccounts.reduce((sum, a) => sum + Number(a.balance || 0), 0)
   );
-  let activeAccountsCount = $derived(accounts.filter((a) => a.is_active).length);
+  let activeAccountsCount = $derived(activeAccounts.length);
 
   let dashboardSummary = $state<{
     totalMoney: number;
@@ -434,6 +451,26 @@
             <Eye size={17} />
           {/if}
         </button>
+      </div>
+
+      <!-- Split Kas Tunai vs Non-Kas (Digital) -->
+      <div class="m-hero-split-row">
+        <div class="m-hero-split-card">
+          <div class="m-hero-split-top">
+            <span class="m-split-dot dot-cash"></span>
+            <span class="m-split-lbl">Kas Tunai</span>
+            <span class="m-split-cnt">{cashAccounts.length}</span>
+          </div>
+          <strong class="m-split-val font-mono">{displayRp(totalCashBalance)}</strong>
+        </div>
+        <div class="m-hero-split-card">
+          <div class="m-hero-split-top">
+            <span class="m-split-dot dot-noncash"></span>
+            <span class="m-split-lbl">Non-Kas</span>
+            <span class="m-split-cnt">{nonCashAccounts.length}</span>
+          </div>
+          <strong class="m-split-val font-mono">{displayRp(totalNonCashBalance)}</strong>
+        </div>
       </div>
 
       <div class="m-hero-stats-row">
@@ -920,7 +957,22 @@
         <span class="kpi-dot-icon icon-sky"><Wallet size={15} /></span>
       </div>
       <div class="kpi-number font-mono">{displayRp(totalBalance)}</div>
-      <div class="kpi-foot">{activeAccountsCount} rekening aktif siap transaksi</div>
+      <div class="kpi-liquidity-split">
+        <div class="kpi-liq-row">
+          <span class="kpi-liq-left">
+            <span class="kpi-liq-dot dot-cash"></span>
+            <span>Kas ({cashAccounts.length})</span>
+          </span>
+          <strong class="kpi-liq-val font-mono">{displayRp(totalCashBalance)}</strong>
+        </div>
+        <div class="kpi-liq-row">
+          <span class="kpi-liq-left">
+            <span class="kpi-liq-dot dot-noncash"></span>
+            <span>Non-Kas ({nonCashAccounts.length})</span>
+          </span>
+          <strong class="kpi-liq-val font-mono">{displayRp(totalNonCashBalance)}</strong>
+        </div>
+      </div>
     </div>
 
     <div class="glass-panel kpi-tile">
@@ -1534,6 +1586,76 @@
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
+  }
+
+  .m-hero-split-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+    margin-bottom: 0.65rem;
+  }
+
+  .m-hero-split-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.58rem 0.72rem;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    min-width: 0;
+  }
+
+  .m-hero-split-top {
+    display: flex;
+    align-items: center;
+    gap: 0.34rem;
+    min-width: 0;
+  }
+
+  .m-split-dot,
+  .kpi-liq-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .dot-cash {
+    background: #6ee7b7;
+    box-shadow: 0 0 6px rgba(110, 231, 183, 0.65);
+  }
+
+  .dot-noncash {
+    background: #bae6fd;
+    box-shadow: 0 0 6px rgba(186, 230, 253, 0.65);
+  }
+
+  .m-split-lbl {
+    font-size: 0.66rem;
+    font-weight: 700;
+    opacity: 0.92;
+    white-space: nowrap;
+  }
+
+  .m-split-cnt {
+    margin-left: auto;
+    font-size: 0.62rem;
+    font-weight: 800;
+    padding: 0.06rem 0.36rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .m-split-val {
+    font-size: clamp(0.82rem, 3.6vw, 0.96rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .m-hero-stats-row {
@@ -2488,6 +2610,48 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .kpi-liquidity-split {
+    display: flex;
+    flex-direction: column;
+    gap: 0.24rem;
+    margin-top: 0.15rem;
+    padding-top: 0.42rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .kpi-liq-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+  }
+
+  .kpi-liq-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    white-space: nowrap;
+  }
+
+  .kpi-liq-val {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--text-main);
+    white-space: nowrap;
+  }
+
+  :global([data-theme="light"]) .kpi-liq-dot.dot-cash {
+    background: #10b981;
+    box-shadow: none;
+  }
+
+  :global([data-theme="light"]) .kpi-liq-dot.dot-noncash {
+    background: #0284c7;
+    box-shadow: none;
   }
 
   .dash-main-grid {
