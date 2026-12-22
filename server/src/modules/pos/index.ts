@@ -496,6 +496,149 @@ async function fetchTransactionLogs(options: {
   return logs;
 }
 
+async function computeFullPeriodHistorySummary(options: {
+  branchId: string;
+  type: string;
+  startIso?: string;
+  endIso?: string;
+}) {
+  const db = await getDb();
+  const { branchId, type, startIso, endIso } = options;
+
+  const includeSales = type === "all" || type === "sale";
+  const includeExchanges = type === "all" || type === "exchange";
+  const includePpob = type === "all" || type === "ppob";
+  const includeTransfers = type === "all" || type === "transfer";
+  const includeExpenses = type === "all" || type === "expense";
+
+  const timeWhere = startIso && endIso ? "WHERE created_at >= ? AND created_at <= ?" : "";
+  const timeArgs = startIso && endIso ? [startIso, endIso] : [];
+
+  const [accountsRes, salesRes, exchangesRes, incomesRes, transfersRes, expensesRes] = await Promise.all([
+    db.execute("SELECT id, branch_id FROM accounts"),
+    includeSales
+      ? db.execute({
+          sql: `SELECT total, account_id FROM sales ${timeWhere}`,
+          args: timeArgs,
+        })
+      : Promise.resolve({ rows: [] }),
+    includeExchanges
+      ? db.execute({
+          sql: `SELECT principal_amount, admin_fee, digital_account_id, cash_account_id, note FROM exchange_transactions ${timeWhere}`,
+          args: timeArgs,
+        })
+      : Promise.resolve({ rows: [] }),
+    includeSales || includePpob || type === "all"
+      ? db.execute({
+          sql: `SELECT amount, source_type, branch_id, description FROM incomes ${timeWhere}`,
+          args: timeArgs,
+        })
+      : Promise.resolve({ rows: [] }),
+    includeTransfers
+      ? db.execute({
+          sql: `SELECT from_account_id, to_account_id, note FROM account_transfers ${timeWhere}`,
+          args: timeArgs,
+        })
+      : Promise.resolve({ rows: [] }),
+    includeExpenses
+      ? db.execute({
+          sql: `SELECT amount, account_id, branch_id, description FROM expenses ${timeWhere}`,
+          args: timeArgs,
+        })
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  const accountBranchMap = new Map<number, string>();
+  for (const r of accountsRes.rows) {
+    accountBranchMap.set(toNum(r.id), toStr(r.branch_id, "all"));
+  }
+
+  let salesCount = 0;
+  let salesTotal = 0;
+  for (const r of salesRes.rows) {
+    const accBranch = r.account_id ? accountBranchMap.get(toNum(r.account_id)) || "all" : "all";
+    if (!matchesBranch(accBranch, branchId)) continue;
+    salesCount += 1;
+    salesTotal += toNum(r.total);
+  }
+
+  let exchangeCount = 0;
+  let exchangeVolume = 0;
+  let exchangeFeeTotal = 0;
+  for (const r of exchangesRes.rows) {
+    if (isVoidedNote(toNullableStr(r.note))) continue;
+    const digBranch = accountBranchMap.get(toNum(r.digital_account_id)) || "all";
+    const cashBranch = accountBranchMap.get(toNum(r.cash_account_id)) || "all";
+    const resolvedBranch = digBranch !== "all" ? digBranch : cashBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+    exchangeCount += 1;
+    exchangeVolume += toNum(r.principal_amount);
+    exchangeFeeTotal += toNum(r.admin_fee);
+  }
+
+  let salesProfitTotal = 0;
+  let ppobCount = 0;
+  let ppobProfitTotal = 0;
+  let otherIncomeTotal = 0;
+  for (const r of incomesRes.rows) {
+    if (isVoidedNote(toNullableStr(r.description))) continue;
+    const incBranch = toStr(r.branch_id, "all");
+    if (!matchesBranch(incBranch, branchId)) continue;
+    const src = toStr(r.source_type);
+    const amt = toNum(r.amount);
+    if (src === "retail_sale" && includeSales) {
+      salesProfitTotal += amt;
+    } else if (src === "ppob_profit" && includePpob) {
+      ppobCount += 1;
+      ppobProfitTotal += amt;
+    } else if (src !== "exchange_admin" && src !== "retail_sale" && src !== "ppob_profit" && type === "all") {
+      otherIncomeTotal += amt;
+    }
+  }
+
+  let transferCount = 0;
+  for (const r of transfersRes.rows) {
+    if (isVoidedNote(toNullableStr(r.note))) continue;
+    const fromBranch = accountBranchMap.get(toNum(r.from_account_id)) || "all";
+    const toBranch = accountBranchMap.get(toNum(r.to_account_id)) || "all";
+    const resolvedBranch = fromBranch !== "all" ? fromBranch : toBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+    transferCount += 1;
+  }
+
+  let expenseCount = 0;
+  let expenseTotal = 0;
+  for (const r of expensesRes.rows) {
+    if (isVoidedNote(toNullableStr(r.description))) continue;
+    const expBranch = toStr(r.branch_id, "all");
+    const accBranch = r.account_id ? accountBranchMap.get(toNum(r.account_id)) || "all" : "all";
+    const resolvedBranch = expBranch !== "all" ? expBranch : accBranch;
+    if (!matchesBranch(resolvedBranch, branchId)) continue;
+    expenseCount += 1;
+    expenseTotal += toNum(r.amount);
+  }
+
+  const totalCount = salesCount + exchangeCount + ppobCount + transferCount + expenseCount;
+  const netProfitTotal = exchangeFeeTotal + salesProfitTotal + ppobProfitTotal + otherIncomeTotal;
+
+  return {
+    totalCount,
+    salesCount,
+    salesTotal,
+    salesProfitTotal,
+    exchangeCount,
+    exchangeVolume,
+    exchangeFeeTotal,
+    ppobCount,
+    ppobProfitTotal,
+    otherIncomeTotal,
+    netProfitTotal,
+    transferCount,
+    expenseCount,
+    expenseTotal,
+  };
+}
+
 export const posModule = new Elysia({ prefix: "/pos" })
   .get("/history", async ({ query }) => {
     try {
@@ -515,6 +658,7 @@ export const posModule = new Elysia({ prefix: "/pos" })
               exchangeFeeTotal: 0,
               ppobCount: 0,
               ppobProfitTotal: 0,
+              otherIncomeTotal: 0,
               netProfitTotal: 0,
               transferCount: 0,
               expenseCount: 0,
@@ -538,7 +682,7 @@ export const posModule = new Elysia({ prefix: "/pos" })
       const useTimeRange = periodParam !== "all";
       const range = useTimeRange ? getWibRange(periodParam) : null;
 
-      const [logs, latestPool] = await Promise.all([
+      const [logs, latestPool, fullSummary] = await Promise.all([
         fetchTransactionLogs({
           branchId,
           type,
@@ -547,51 +691,29 @@ export const posModule = new Elysia({ prefix: "/pos" })
           perTableLimit: limit,
         }),
         // Always fetch the single most recent transaction across all time & types for the branch
-        // so the "Transaksi Terakhir" banner always answers "transaksi terakhir kali apa?"
         fetchTransactionLogs({
           branchId,
           type: "all",
           perTableLimit: 5,
         }),
+        // Compute accurate full-period summary (never truncated by the feed's limit!)
+        computeFullPeriodHistorySummary({
+          branchId,
+          type,
+          startIso: range?.startIso,
+          endIso: range?.endIso,
+        }),
       ]);
 
       const items = logs.slice(0, limit);
-      const activeItems = items.filter((item) => !item.isVoided);
-
-      const salesItems = activeItems.filter((item) => item.type === "sale");
-      const exchangeItems = activeItems.filter((item) => item.type === "exchange");
-      const ppobItems = activeItems.filter((item) => item.type === "ppob");
-      const transferItems = activeItems.filter((item) => item.type === "transfer");
-      const expenseItems = activeItems.filter((item) => item.type === "expense");
-
       const latest = latestPool.find((item) => !item.isVoided) || latestPool[0] || null;
-
-      const salesTotal = salesItems.reduce((sum, s) => sum + s.amount, 0);
-      const salesProfitTotal = salesItems.reduce((sum, s) => sum + s.profit, 0);
-      const exchangeFeeTotal = exchangeItems.reduce((sum, e) => sum + e.fee, 0);
-      const ppobProfitTotal = ppobItems.reduce((sum, p) => sum + p.profit, 0);
-      const netProfitTotal = exchangeFeeTotal + salesProfitTotal + ppobProfitTotal;
 
       return {
         success: true,
         data: {
           items,
           latest,
-          summary: {
-            totalCount: activeItems.length,
-            salesCount: salesItems.length,
-            salesTotal,
-            salesProfitTotal,
-            exchangeCount: exchangeItems.length,
-            exchangeVolume: exchangeItems.reduce((sum, e) => sum + e.amount, 0),
-            exchangeFeeTotal,
-            ppobCount: ppobItems.length,
-            ppobProfitTotal,
-            netProfitTotal,
-            transferCount: transferItems.length,
-            expenseCount: expenseItems.length,
-            expenseTotal: expenseItems.reduce((sum, e) => sum + e.amount, 0),
-          },
+          summary: fullSummary,
         },
       };
     } catch (err) {

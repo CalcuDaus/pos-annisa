@@ -113,11 +113,11 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT amount, source_type, branch_id, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
+          sql: "SELECT amount, source_type, branch_id, description, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
           args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT amount, category, account_id, branch_id, created_at, date FROM expenses WHERE created_at >= ? AND created_at <= ?",
+          sql: "SELECT amount, category, account_id, branch_id, description, created_at, date FROM expenses WHERE created_at >= ? AND created_at <= ?",
           args: [range.startIso, range.endIso],
         }),
       ]);
@@ -179,8 +179,9 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           matchesBranch(e.branch_id, branchId)
       );
 
-      // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale!)
+      // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale, and exclude voided!)
       const allFetchedIncomes = incomesRes.rows
+        .filter((r) => !isVoidedNote(toNullableStr(r.description)))
         .map((r) => ({
           amount: toNum(r.amount),
           source_type: toStr(r.source_type),
@@ -216,17 +217,19 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const totalInflow = retailSalesAmount + exchangeFeeAmount + ppobProfitAmount + otherIncomeAmount;
       const totalProfit = retailProfitAmount + exchangeFeeAmount + ppobProfitAmount + otherIncomeAmount;
 
-      // Filter expenses by branch
-      const allExpenses = expensesRes.rows.map((e) => {
-        const explicitBranch = toStr(e.branch_id, "all");
-        const accBranch = e.account_id ? accountBranchMap.get(toNum(e.account_id)) || "all" : "all";
-        return {
-          amount: toNum(e.amount),
-          category: toStr(e.category).toLowerCase(),
-          branch_id: explicitBranch !== "all" ? explicitBranch : accBranch,
-          created_at: toStr(e.created_at),
-        };
-      });
+      // Filter active (non-voided) expenses by branch
+      const allExpenses = expensesRes.rows
+        .filter((e) => !isVoidedNote(toNullableStr(e.description)))
+        .map((e) => {
+          const explicitBranch = toStr(e.branch_id, "all");
+          const accBranch = e.account_id ? accountBranchMap.get(toNum(e.account_id)) || "all" : "all";
+          return {
+            amount: toNum(e.amount),
+            category: toStr(e.category).toLowerCase(),
+            branch_id: explicitBranch !== "all" ? explicitBranch : accBranch,
+            created_at: toStr(e.created_at),
+          };
+        });
       const validExpenses = allExpenses.filter((e) => matchesBranch(e.branch_id, branchId));
       const totalOutflow = validExpenses.reduce((s, x) => s + x.amount, 0);
 

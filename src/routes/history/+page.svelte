@@ -39,6 +39,7 @@
     exchangeFeeTotal: 0,
     ppobCount: 0,
     ppobProfitTotal: 0,
+    otherIncomeTotal: 0,
     netProfitTotal: 0,
     transferCount: 0,
     expenseCount: 0,
@@ -151,10 +152,14 @@
             salesProfitTotal: Number(s.salesProfitTotal || 0),
             ppobCount: Number(s.ppobCount || 0),
             ppobProfitTotal: Number(s.ppobProfitTotal || 0),
+            otherIncomeTotal: Number(s.otherIncomeTotal || 0),
             netProfitTotal:
               s.netProfitTotal !== undefined
                 ? Number(s.netProfitTotal)
-                : Number(s.exchangeFeeTotal || 0) + Number(s.salesProfitTotal || 0) + Number(s.ppobProfitTotal || 0),
+                : Number(s.exchangeFeeTotal || 0) +
+                  Number(s.salesProfitTotal || 0) +
+                  Number(s.ppobProfitTotal || 0) +
+                  Number(s.otherIncomeTotal || 0),
           };
         }
         currentPage = 1;
@@ -288,8 +293,8 @@
         <span class="stat-badge badge-profit"><TrendingUp size={13} /></span>
       </div>
       <strong class="stat-value font-mono amt-in">+{formatRp(summary.netProfitTotal)}</strong>
-      <span class="stat-note" title="Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}{summary.ppobProfitTotal > 0 ? ` + PPOB ${formatRp(summary.ppobProfitTotal)}` : ''}">
-        Fee {formatRp(summary.exchangeFeeTotal)} · POS {formatRp(summary.salesProfitTotal)}{#if summary.ppobProfitTotal > 0} · PPOB {formatRp(summary.ppobProfitTotal)}{/if}
+      <span class="stat-note" title="Fee {formatRp(summary.exchangeFeeTotal)} + POS {formatRp(summary.salesProfitTotal)}{summary.ppobProfitTotal > 0 ? ` + PPOB ${formatRp(summary.ppobProfitTotal)}` : ''}{summary.otherIncomeTotal > 0 ? ` + Lainnya ${formatRp(summary.otherIncomeTotal)}` : ''}">
+        Fee {formatRp(summary.exchangeFeeTotal)} · POS {formatRp(summary.salesProfitTotal)}{#if summary.ppobProfitTotal > 0} · PPOB {formatRp(summary.ppobProfitTotal)}{/if}{#if summary.otherIncomeTotal > 0} · Lainnya {formatRp(summary.otherIncomeTotal)}{/if}
       </span>
     </div>
   </div>
