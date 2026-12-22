@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ReceiptText, Plus, X, Sparkles, Undo2, ShieldCheck } from "lucide-svelte";
+  import { ReceiptText, Plus, X, Sparkles, Undo2, ShieldCheck, CalendarDays, CalendarRange, Wallet, Tag } from "lucide-svelte";
   import { api, API_URL, getStoredToken } from "$lib/api";
   import { alertSuccess, alertError, Swal } from "$lib/swal";
   import { branch } from "$lib/stores/branch.svelte";
@@ -23,6 +23,76 @@
     const l = (name || "").toLowerCase();
     return l.includes("kas") || l.includes("tunai") || l.includes("laci") || l.includes("cash");
   }
+
+  function isVoidedExpense(exp: any): boolean {
+    return /\[void/i.test(String(exp?.description || ""));
+  }
+
+  function parseExpenseDate(exp: any): Date | null {
+    const raw = exp?.date || exp?.created_at;
+    if (!raw) return null;
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  let expenseSummary = $derived.by(() => {
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth();
+    const curDate = now.getDate();
+
+    let todayTotal = 0;
+    let todayCount = 0;
+    let monthTotal = 0;
+    let monthCount = 0;
+    let allTotal = 0;
+    let allCount = 0;
+    const byCategory = new Map<string, number>();
+
+    for (const exp of expenses) {
+      if (isVoidedExpense(exp)) continue;
+      const amt = Number(exp.amount || 0);
+      allTotal += amt;
+      allCount += 1;
+
+      const cat = String(exp.category || "Lainnya");
+      byCategory.set(cat, (byCategory.get(cat) || 0) + amt);
+
+      const dt = parseExpenseDate(exp);
+      if (dt) {
+        if (dt.getFullYear() === curYear && dt.getMonth() === curMonth) {
+          monthTotal += amt;
+          monthCount += 1;
+          if (dt.getDate() === curDate) {
+            todayTotal += amt;
+            todayCount += 1;
+          }
+        }
+      }
+    }
+
+    let topCategory = "-";
+    let topCategoryTotal = 0;
+    for (const [cat, total] of byCategory.entries()) {
+      if (total > topCategoryTotal) {
+        topCategory = cat;
+        topCategoryTotal = total;
+      }
+    }
+    const topCategoryPct = allTotal > 0 ? Math.round((topCategoryTotal / allTotal) * 100) : 0;
+
+    return {
+      todayTotal,
+      todayCount,
+      monthTotal,
+      monthCount,
+      allTotal,
+      allCount,
+      topCategory,
+      topCategoryTotal,
+      topCategoryPct,
+    };
+  });
 
   async function loadData() {
     try {
@@ -151,6 +221,57 @@
     </div>
   </div>
 
+  <!-- Glacier Summary Cards -->
+  <div class="exp-summary-grid">
+    <div class="exp-stat-card stat-rose">
+      <div class="exp-stat-head">
+        <span class="exp-stat-label">Hari Ini</span>
+        <span class="exp-stat-icon icon-rose"><CalendarDays size={14} /></span>
+      </div>
+      <strong class="exp-stat-value font-mono text-danger">
+        {expenseSummary.todayTotal > 0 ? `-${formatRp(expenseSummary.todayTotal)}` : formatRp(0)}
+      </strong>
+      <span class="exp-stat-note">{expenseSummary.todayCount} transaksi hari ini</span>
+    </div>
+
+    <div class="exp-stat-card stat-amber">
+      <div class="exp-stat-head">
+        <span class="exp-stat-label">Bulan Ini</span>
+        <span class="exp-stat-icon icon-amber"><CalendarRange size={14} /></span>
+      </div>
+      <strong class="exp-stat-value font-mono text-danger">
+        {expenseSummary.monthTotal > 0 ? `-${formatRp(expenseSummary.monthTotal)}` : formatRp(0)}
+      </strong>
+      <span class="exp-stat-note">{expenseSummary.monthCount} transaksi bulan ini</span>
+    </div>
+
+    <div class="exp-stat-card stat-sky">
+      <div class="exp-stat-head">
+        <span class="exp-stat-label">Total Tercatat</span>
+        <span class="exp-stat-icon icon-sky"><Wallet size={14} /></span>
+      </div>
+      <strong class="exp-stat-value font-mono">
+        {expenseSummary.allTotal > 0 ? `-${formatRp(expenseSummary.allTotal)}` : formatRp(0)}
+      </strong>
+      <span class="exp-stat-note">{expenseSummary.allCount} pengeluaran aktif</span>
+    </div>
+
+    <div class="exp-stat-card stat-indigo">
+      <div class="exp-stat-head">
+        <span class="exp-stat-label">Kategori Terbesar</span>
+        <span class="exp-stat-icon icon-indigo"><Tag size={14} /></span>
+      </div>
+      <strong class="exp-stat-value exp-stat-cat" title={expenseSummary.topCategory}>
+        {expenseSummary.topCategory}
+      </strong>
+      <span class="exp-stat-note font-mono">
+        {expenseSummary.topCategoryTotal > 0
+          ? `${formatRp(expenseSummary.topCategoryTotal)} (${expenseSummary.topCategoryPct}%)`
+          : "Belum ada data"}
+      </span>
+    </div>
+  </div>
+
   <div class="card">
     <div class="table-container">
       <table class="table">
@@ -254,3 +375,149 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .exp-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.85rem;
+  }
+
+  .exp-stat-card {
+    position: relative;
+    overflow: hidden;
+    padding: 0.95rem 1.05rem;
+    border-radius: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+    background: linear-gradient(
+      145deg,
+      rgba(224, 242, 254, 0.08) 0%,
+      rgba(15, 23, 42, 0.68) 50%,
+      rgba(15, 23, 42, 0.82) 100%
+    );
+    backdrop-filter: blur(18px) saturate(150%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    border: 1px solid rgba(186, 230, 253, 0.16);
+    box-shadow:
+      0 8px 22px -6px rgba(2, 6, 23, 0.4),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .exp-stat-card::after {
+    content: "";
+    position: absolute;
+    top: -30px;
+    right: -26px;
+    width: 82px;
+    height: 82px;
+    border-radius: 999px;
+    pointer-events: none;
+    filter: blur(22px);
+    opacity: 0.3;
+  }
+
+  .exp-stat-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(125, 211, 252, 0.32);
+  }
+
+  .stat-rose::after { background: #fb7185; }
+  .stat-amber::after { background: #fbbf24; }
+  .stat-sky::after { background: #38bdf8; }
+  .stat-indigo::after { background: #818cf8; }
+
+  :global([data-theme="light"]) .exp-stat-card {
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.94) 0%,
+      rgba(240, 249, 255, 0.78) 55%,
+      rgba(224, 242, 254, 0.58) 100%
+    );
+    border: 1px solid rgba(148, 163, 184, 0.26);
+    box-shadow:
+      0 6px 20px -6px rgba(15, 23, 42, 0.07),
+      inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  }
+
+  :global([data-theme="light"]) .exp-stat-card::after {
+    opacity: 0.2;
+  }
+
+  .exp-stat-head {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.45rem;
+  }
+
+  .exp-stat-label {
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .exp-stat-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .icon-rose { background: rgba(244, 63, 94, 0.14); color: var(--danger); }
+  .icon-amber { background: rgba(245, 158, 11, 0.15); color: var(--warning); }
+  .icon-sky { background: rgba(56, 189, 248, 0.14); color: var(--primary); }
+  .icon-indigo { background: rgba(129, 140, 248, 0.15); color: var(--accent); }
+
+  .exp-stat-value {
+    position: relative;
+    z-index: 1;
+    font-size: clamp(1rem, 2.2vw, 1.24rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--text-main);
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .exp-stat-cat {
+    font-size: clamp(0.92rem, 2vw, 1.08rem);
+  }
+
+  .exp-stat-note {
+    position: relative;
+    z-index: 1;
+    font-size: 0.72rem;
+    color: var(--text-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  @media (max-width: 960px) {
+    .exp-summary-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.65rem;
+    }
+
+    .exp-stat-card {
+      padding: 0.82rem 0.88rem;
+      border-radius: 14px;
+    }
+  }
+</style>
