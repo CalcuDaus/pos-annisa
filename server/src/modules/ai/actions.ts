@@ -2472,9 +2472,13 @@ export async function buildVerifiedActionPlan(
   const totalSelisih = enabledItems.reduce((s, it) => s + Math.abs(it.selisih), 0);
 
   // Only allow auto-confirm without explicit click for a SINGLE clean routine cashier transaction!
+  // Always require explicit 1-click confirmation for cash_in_income & cash_in_capital
+  // so balance/capital additions can never silently pollute Laba Bersih via Auto-Simpan!
   const isSingleRoutineClean =
     items.length === 1 &&
     ROUTINE_CASHIER_ACTIONS.has(items[0].type) &&
+    items[0].type !== "cash_in_income" &&
+    items[0].type !== "cash_in_capital" &&
     items[0].canExecute &&
     items[0].warnings.length === 0 &&
     !Boolean(items[0].params.autoCreateCashAccount);

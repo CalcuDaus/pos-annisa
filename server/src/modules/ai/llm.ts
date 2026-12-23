@@ -247,10 +247,25 @@ function buildCompactContextBlock(
   ctx?: LlmContextSnapshot
 ): string {
   const snap = ctx?.snapshot;
-  const accLines = (snap ? snap.accounts : accounts).map((a) => {
+  const activeBranchId = ctx?.activeBranchId || "all";
+  const allAccounts = snap ? snap.accounts : accounts;
+  const isCashName = (n: string) => /(kas|tunai|laci|cash|dompet fisik)/i.test(n || "");
+  const defaultStoreCash =
+    activeBranchId !== "all"
+      ? allAccounts.find((a) => a.is_active && a.branch_id === activeBranchId && isCashName(a.account_name))
+      : allAccounts.find((a) => a.is_active && isCashName(a.account_name));
+
+  const accLines = allAccounts.map((a) => {
     const discVal = "discrepancy" in a && typeof a.discrepancy === "number" ? a.discrepancy : 0;
     const disc = discVal !== 0 ? `, selisih_historis:${Math.round(discVal)}` : "";
-    return `- id:${a.id} "${a.account_name}" saldo:Rp${Math.round(a.balance).toLocaleString("id-ID")} aktif:${a.is_active ? 1 : 0} cabang:${a.branch_id}${disc}`;
+    const kindTag = isCashName(a.account_name) ? "KAS" : "DIGITAL";
+    const scopeTag =
+      activeBranchId !== "all" && a.branch_id === activeBranchId
+        ? "TOKO_INI"
+        : a.branch_id === "all"
+          ? "BERSAMA"
+          : a.branch_id;
+    return `- id:${a.id} "${a.account_name}" [${kindTag}|${scopeTag}] saldo:Rp${Math.round(a.balance).toLocaleString("id-ID")} aktif:${a.is_active ? 1 : 0}${disc}`;
   });
 
   const brLines = (snap ? snap.branches : branches).map(
@@ -299,7 +314,7 @@ function buildCompactContextBlock(
 
   const sections: string[] = [
     `KONTEKS LIVE DATABASE POS-ANNISA:
-- User: ${ctx?.userName || "Pengguna"} | Role: ${(ctx?.userRole || "kasir").toUpperCase()} | Filter Cabang: ${ctx?.activeBranchLabel || "Semua Cabang"} (${ctx?.activeBranchId || "all"})
+- User: ${ctx?.userName || "Pengguna"} | Role: ${(ctx?.userRole || "kasir").toUpperCase()} | Toko/Cabang Aktif: ${ctx?.activeBranchLabel || "Semua Cabang"} (${activeBranchId})${defaultStoreCash ? ` | Kas Tunai Default Toko Ini: "${defaultStoreCash.account_name}" (id:${defaultStoreCash.id})` : ""}
 - Total Saldo Aktif: Rp ${Math.round(ctx?.totalBalance ?? 0).toLocaleString("id-ID")}${ctx?.todayProfit !== undefined ? ` | Laba Hari Ini: Rp ${Math.round(ctx.todayProfit).toLocaleString("id-ID")}` : ""}${ctx?.todayExpenses !== undefined ? ` | Pengeluaran Hari Ini: Rp ${Math.round(ctx.todayExpenses).toLocaleString("id-ID")}` : ""}${ctx?.auditSummaryText ? `\n- Audit Buku Besar: ${ctx.auditSummaryText}` : ""}`,
     `[REKENING & SALDO LIVE]\n${accLines.join("\n") || "- (kosong)"}`,
     `[CABANG]\n${brLines.join("\n") || "- cabang-1"}`,
@@ -353,6 +368,22 @@ ATURAN EMAS (WAJIB DIPATUHI):
    - Referensi \`EX-...\` atau pembatalan **tukar saldo (beli saldo / tarik tunai)** → WAJIB pakai \`void_exchange\`.
    - Referensi \`EXP-...\` atau pembatalan **pengeluaran** → WAJIB pakai \`void_expense\`.
    - Jika user berkata *"cancel yang sebelumnya"* / *"batalkan transaksi terakhir"* → Bandingkan \`waktu\` paling baru di antara \`[TRANSFER ANTAR KAS TERAKHIR]\`, \`[TRANSAKSI TUKAR SALDO TERAKHIR]\`, \`[PENGELUARAN TERAKHIR]\`, serta riwayat chat tepat sebelumnya! Pilih tipe aksi yang TEPAT dan WAJIB sertakan \`recordId\` & \`referenceNo\` yang persis cocok dari daftar live database di atas!
+3c. **KAMUS INTENT KASIR TIAP TOKO & LARANGAN MENCEMARI LABA (SANGAT KRITIS!)**:
+   Pahami kebiasaan bahasa kasir konter HP di setiap cabang secara mendalam:
+   - **A. TAMBAH / ISI / SESUAIKAN SALDO REKENING TOKO (NON-LABA!)**:
+     - Perintah seperti *"tambahkan saldo seabank 100"*, *"tambah saldo dana julia 200"*, *"isi saldo bri 500rb"*, *"tambah modal kas 1jt"*, *"sesuaikan/koreksi saldo seabank"* → **BUKAN KEUNTUNGAN / BUKAN LABA!** **DILARANG KERAS memakai \`cash_in_income\`!**
+     - Jika kasir menyebut **nominal tambahan (+X)** (mis. *"tambahkan saldo seabank 100"*, *"tambah modal kas 500rb"*): pakai **\`cash_in_capital\`** (Tambah Modal / Penambahan Saldo Non-Laba, \`profitImpact = 0\`) — atau jika masih ragu apakah uangnya diambil dari kas toko lain (\`transfer\`) vs modal luar (\`cash_in_capital\`), pakai \`mode: "clarify"\` dengan \`quickReplies\` (*"Tambah Saldo/Modal (Non-Laba)"*, *"Transfer dari Kas Toko"*).
+     - Jika kasir menyebut **saldo akhir/target baru (=X)** (mis. *"saldo seabank sekarang jadi 500rb"*, *"sesuaikan saldo dana jadi 1,2jt"*, *"opname kas 3jt"*): pakai **\`adjust_balance\`** (\`targetBalance\`). Jika role \`KASIR\` belum berizin \`adjust_balance\`, JANGAN PERNAH alihkan ke \`cash_in_income\` — jelaskan dengan sopan atau tawarkan \`cash_in_capital\` jika memang menambah saldo!
+     - Jika kasir mengoreksi jawaban AI sebelumnya dengan kata singkat seperti *"di tambahkan"* / *"bukan beli, tambah saldo"* setelah AI keliru mengira *Beli Saldo*, itu artinya **MENAMBAH SALDO REKENING TOKO TANPA MENAMBAH LABA (\`cash_in_capital\`)** — JANGAN PERNAH ubah jadi \`cash_in_income\`!
+   - **B. PINDAH SALDO ANTAR REKENING TOKO**:
+     - *"pindah saldo mandiri ke dana 450 admin 1"*, *"isi seabank dari kas 100rb"*, *"setor kas ke bri 1jt"* → WAJIB **\`transfer\`** (Non-Laba).
+   - **C. TRANSAKSI PELANGGAN (BELI SALDO / TARIK TUNAI / PPOB)**:
+     - Pelanggan beli/top-up saldo digital (kas masuk, saldo digital toko BERKURANG, ada untung/fee): *"beli dana julia 100"*, *"orang beli gopay 50rb untung 2rb"* → **\`exchange_cash_to_digital\`**.
+     - Pelanggan tarik tunai (saldo digital toko BERTAMBAH, kas keluar, ada untung/fee): *"tarik dana bisnis 100 untung 3"*, *"tarek bri 500"* → **\`exchange_digital_to_cash\`**.
+     - Catat untung/laba saja (PPOB/tagihan/untung tambahan): *"tambahkan untung 3k"*, *"bayar listrik untung 2rb"*, *"token pln untung 3rb"* → **\`record_ppob_profit\`** (\`accountId: null\` kecuali disebut).
+   - **D. \`cash_in_income\` (Pemasukan/Laba Lainnya) HANYA BOLEH DIPAKAI** jika user secara **EKSPLISIT** menyebut kata **laba / untung / pemasukan jasa / cashback / bonus / komisi** yang langsung masuk ke rekening tertentu (mis. *"dapat cashback 25rb masuk seabank"*, *"pemasukan servis hp 100rb masuk kas"*).
+   - **E. KONTEKS KAS TUNAI TIAP TOKO**:
+     - Untuk semua transaksi tunai, selalu pilih **Kas Tunai Default Toko Ini** (yang bertanda \`[KAS|TOKO_INI]\` pada konteks di atas) kecuali kasir secara eksplisit menyebut nama kas cabang lain!
 4. **BERPIKIR, BERTANYA & KONFIRMASI JIKA TIDAK JELAS (\`mode: "clarify"\`)**:
    - Jika user kirim 3 perintah: 2 sudah jelas tapi 1 kurang nominal/rekening → Jelaskan 2 yang sudah kamu pahami, simpan di \`partialActions\`, dan tanyakan detail 1 item yang belum jelas disertai \`quickReplies\` 1-tap!
 5. **ANTI-SELISIH & HAK AKSES ROLE**:
@@ -369,8 +400,8 @@ Setiap elemen di \`actions\` adalah objek dengan \`type\` dan parameter relevan:
 - \`exchange_digital_to_cash\`: { type, principalAmount, adminFee?, feeExplicit?, feeSettlement ("deduct_cash"|"add_digital"), digitalAccountId?, digitalAccountHint, cashAccountHint?, customerName?, note? }
 - \`transfer\`: { type, principalAmount, adminFee?, fromAccountId?, fromAccountHint, toAccountId?, toAccountHint, note? }
 - \`expense\`: { type, principalAmount, category?, accountId?, accountHint?, note? }
-- \`cash_in_income\`: { type, principalAmount, accountId?, accountHint, note? }
-- \`cash_in_capital\`: { type, principalAmount, accountId?, accountHint, note? }
+- \`cash_in_income\`: { type, principalAmount, accountId?, accountHint, note? } (HANYA jika eksplisit pemasukan/laba/cashback/komisi masuk rekening — menambah Laba Bersih!)
+- \`cash_in_capital\`: { type, principalAmount, accountId?, accountHint, note? } (Tambah Modal / Penambahan Saldo Rekening Toko — NON-LABA, tidak menambah Laba Bersih!)
 - \`record_ppob_profit\`: { type, serviceName (mis. "Bayar Tagihan Listrik PLN"|"Token Listrik"|"PDAM"|"BPJS"|"Pulsa/Kuota"), amount (untung/laba langsung, mis. 2000 atau 3000), billAmount? (tagihan/modal opsional, mis. 48771), sellingPrice? (harga jual opsional, mis. 50000 -> untung otomatis = sellingPrice - billAmount), customerName?, accountId? (NULL secara default untuk catat laba saja tanpa mengubah saldo rekening volatile!), accountHint? (isi HANYA jika user eksplisit minta laba masuk rekening tertentu), note? }
   *PENTING PPOB/TAGIHAN*: Untuk bayar tagihan listrik/PLN/PDAM/BPJS/pulsa/token/PPOB dimana user hanya ingin mencatat untungnya (mis. "bayar listrik untung 2rb", "listrik tagihan 48771 jual 50rb a.n dahlia"), SELALU pakai \`record_ppob_profit\` dengan \`accountId: null\` kecuali user minta masuk rekening tertentu!
 - \`adjust_balance\`: { type, accountId?, accountHint, targetBalance (saldo riil baru!), syncHistoricalDiscrepancy? (bool, true jika user juga minta nolkan selisih historis), reason? }

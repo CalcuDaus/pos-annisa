@@ -141,11 +141,15 @@ async function fetchTransactionLogs(options: {
     includePpob
       ? db.execute({
           sql: `SELECT
-                  i.id, i.date, i.amount, i.source_id, i.description, i.branch_id, i.created_at,
-                  a.account_name, a.branch_id AS account_branch_id
+                  i.id, i.date, i.amount, i.source_type, i.source_id, i.description, i.branch_id, i.created_at,
+                  COALESCE(a_direct.account_name, a_mut.account_name) AS account_name,
+                  COALESCE(a_direct.branch_id, a_mut.branch_id) AS account_branch_id
                 FROM incomes i
-                LEFT JOIN accounts a ON a.id = i.source_id
-                WHERE i.source_type = 'ppob_profit'
+                LEFT JOIN accounts a_direct ON i.source_type = 'ppob_profit' AND a_direct.id = i.source_id
+                LEFT JOIN account_mutations m ON i.source_type <> 'ppob_profit' AND m.id = i.source_id
+                LEFT JOIN accounts a_mut ON a_mut.id = m.account_id
+                WHERE i.source_type NOT IN ('retail_sale', 'exchange_admin')
+                ${type === "ppob" ? "AND i.source_type = 'ppob_profit'" : ""}
                 ${startIso && endIso ? "AND i.created_at >= ? AND i.created_at <= ?" : ""}
                 ORDER BY i.created_at DESC, i.id DESC
                 LIMIT ?`,
@@ -362,22 +366,25 @@ async function fetchTransactionLogs(options: {
     const resolvedBranch = incBranch !== "all" ? incBranch : accBranch;
     if (!matchesBranch(resolvedBranch, branchId)) continue;
 
+    const sourceType = toStr(row.source_type, "ppob_profit");
+    const isPpob = sourceType === "ppob_profit";
     const profit = toNum(row.amount);
-    const desc = toStr(row.description, "Untung Tagihan / PPOB");
+    const desc = toStr(row.description, isPpob ? "Untung Tagihan / PPOB" : "Pemasukan Lainnya");
+    const voided = isVoidedNote(desc);
     const cleanDesc = desc.replace(/^\[PPOB\]\s*/i, "");
     const parts = cleanDesc.split("•").map((s) => s.trim()).filter(Boolean);
-    const title = parts[0] || "Untung Tagihan / PPOB";
+    const title = parts[0] || (isPpob ? "Untung Tagihan / PPOB" : "Pemasukan Lainnya");
     const accountName = toNullableStr(row.account_name);
     const subtitleParts = parts.slice(1);
     if (accountName) subtitleParts.push(`Masuk ${accountName}`);
-    else subtitleParts.push("Catat Laba Saja");
+    else subtitleParts.push(isPpob ? "Catat Laba Saja" : "Pemasukan Lainnya");
 
     logs.push({
-      uid: `ppob-${id}`,
+      uid: `${isPpob ? "ppob" : "income"}-${id}`,
       id,
       type: "ppob",
-      typeLabel: "Untung PPOB",
-      reference: `PPOB-${id}`,
+      typeLabel: isPpob ? "Untung PPOB" : "Pemasukan Lain",
+      reference: isPpob ? `PPOB-${id}` : `INC-${id}`,
       title,
       subtitle: subtitleParts.join(" • "),
       amount: profit,
@@ -385,12 +392,12 @@ async function fetchTransactionLogs(options: {
       profit,
       direction: "in",
       accountLabel: accountName || "Laba Saja (Non-Rekening)",
-      paymentMethod: accountName ? `Laba ke ${accountName}` : "Laba Saja",
+      paymentMethod: accountName ? `Masuk ${accountName}` : "Laba Saja",
       branchId: resolvedBranch,
       cashierName: null,
       customerName: null,
       note: desc,
-      isVoided: false,
+      isVoided: voided,
       createdAt: toStr(row.created_at),
     });
   }
