@@ -113,6 +113,13 @@ export interface SnapshotRecentTransfer {
   created_at: string;
 }
 
+export interface SnapshotLoadScope {
+  audit?: boolean;
+  catalog?: boolean;
+  crm?: boolean;
+  recentTx?: boolean;
+}
+
 export interface FullWebsiteSnapshot {
   accounts: SnapshotAccount[];
   branches: BranchRecord[];
@@ -124,6 +131,47 @@ export interface FullWebsiteSnapshot {
   recentExchanges: SnapshotRecentExchange[];
   recentTransfers: SnapshotRecentTransfer[];
   recentExpenses: SnapshotRecentExpense[];
+  loadedScope?: Required<SnapshotLoadScope>;
+}
+
+/**
+ * Infers which database sections are actually needed for a chat message so routine
+ * cashier inputs ("beli dana julia 50rb", "pindah mandiri ke dana 450") only run
+ * 2 fast queries instead of 12 queries + full-table account_mutations audit scan!
+ */
+export function inferSnapshotScope(message: string, pendingSlot?: unknown): Required<SnapshotLoadScope> {
+  const lower = (message || "").toLowerCase();
+  const hasPending = Boolean(pendingSlot);
+
+  const needsAudit =
+    /\b(selisih|audit|sync|sinkron|sesuai|sesuain|opname|opnme|rekon|buku\s*besar|cocok|cek\s+saldo)\b/i.test(lower);
+  const needsRecentTx =
+    hasPending ||
+    /\b(batal|batalkan|cancel|void|hapus|terakhir|sebelum|sebelumnya|riwayat|undo|balik|tf-|trf-|ex-|exp-)\b/i.test(lower);
+  const needsCrm =
+    /\b(hutang|utang|piutang|titip|titipan|deposit|pelanggan|customer|lunas|lunasi|cicil|ngutang|bon)\b/i.test(lower);
+  const needsCatalogExplicit =
+    /\b(produk|barang|stok|stock|kategori|kasir|pos|jual|penjualan|harga|barcode|kode|diamond|voucher|kabel|charger|casing|tempered|kartu|sim|acc|aksesoris|headset|earphone|baterai|hp|kuota|perdana)\b/i.test(
+      lower
+    );
+
+  // If the message clearly looks like a routine financial transaction (exchange/transfer/expense/ppob/void/report),
+  // skip loading the full product catalog unless catalog keywords were also mentioned.
+  const isRoutineFinancial =
+    /\b(beli\s+(?:saldo|dana|gopay|ovo|shopeepay|spay|bri|bca|bni|mandiri|seabank|superbank|linkaja)|tarik\s*tunai|tarik|tf\b|transfer|pindah\s*saldo|kirim\s*saldo|pengeluaran|keluar|biaya|makan|bensin|listrik|pln|pdam|bpjs|ppob|token|modal|pemasukan|laporan|rekap|omzet|untung|laba)\b/i.test(
+      lower
+    ) ||
+    needsRecentTx ||
+    needsAudit;
+
+  const needsCatalog = needsCatalogExplicit || (!isRoutineFinancial && !needsCrm);
+
+  return {
+    audit: needsAudit,
+    catalog: needsCatalog,
+    crm: needsCrm,
+    recentTx: needsRecentTx,
+  };
 }
 
 function fmtRp(val: number): string {
@@ -141,7 +189,15 @@ export function sanitizeAiCancelText(text: string): string {
   return text.replace(/\s*\(VOID\)/gi, "");
 }
 
-export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
+export async function loadFullWebsiteSnapshot(scope?: SnapshotLoadScope): Promise<FullWebsiteSnapshot> {
+  const effectiveScope: Required<SnapshotLoadScope> = {
+    audit: scope?.audit ?? true,
+    catalog: scope?.catalog ?? true,
+    crm: scope?.crm ?? true,
+    recentTx: scope?.recentTx ?? true,
+  };
+
+  const emptyRes = { rows: [] as Record<string, unknown>[] };
   const db = await getDb();
   const [
     accRes,
@@ -159,68 +215,82 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
   ] = await Promise.all([
     db.execute("SELECT * FROM accounts ORDER BY id ASC"),
     getBranches(),
-    computeAccountLedgerAudit(db),
-    db.execute(
-      `SELECT c.id, c.name, COUNT(p.id) AS product_count
-       FROM categories c
-       LEFT JOIN products p ON p.category_id = c.id
-       GROUP BY c.id
-       ORDER BY c.name ASC`
-    ),
-    db.execute(
-      `SELECT p.*, c.name AS cat_name
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       ORDER BY p.name ASC`
-    ),
-    getBranchStocks(),
-    db.execute("SELECT * FROM customers ORDER BY name ASC"),
-    db.execute(
-      `SELECT d.id, d.customer_id, d.amount, d.note, d.created_at, c.name AS customer_name
-       FROM debts d
-       LEFT JOIN customers c ON c.id = d.customer_id
-       WHERE d.amount > 0
-       ORDER BY d.updated_at DESC, d.id DESC`
-    ),
-    db.execute(
-      `SELECT d.id, d.customer_id, d.amount, d.note, d.created_at, c.name AS customer_name
-       FROM deposits d
-       LEFT JOIN customers c ON c.id = d.customer_id
-       WHERE d.amount > 0
-       ORDER BY d.updated_at DESC, d.id DESC`
-    ),
-    db.execute(
-      `SELECT e.id, e.reference_no, e.type, e.principal_amount, e.admin_fee, c.name AS customer_name, e.note, e.created_at,
-              da.account_name AS digital_name, ca.account_name AS cash_name
-       FROM exchange_transactions e
-       LEFT JOIN customers c ON c.id = e.customer_id
-       LEFT JOIN accounts da ON da.id = e.digital_account_id
-       LEFT JOIN accounts ca ON ca.id = e.cash_account_id
-       ORDER BY e.id DESC LIMIT 12`
-    ),
-    db.execute(
-      `SELECT t.id, t.reference_no, t.from_account_id, t.to_account_id, t.amount, t.transfer_fee, t.total_deducted, t.note, t.created_at,
-              fa.account_name AS from_name, ta.account_name AS to_name
-       FROM account_transfers t
-       LEFT JOIN accounts fa ON fa.id = t.from_account_id
-       LEFT JOIN accounts ta ON ta.id = t.to_account_id
-       ORDER BY t.id DESC LIMIT 12`
-    ),
-    db.execute(
-      `SELECT ex.id, ex.date, ex.category, ex.amount, ex.description, ex.created_at, a.account_name
-       FROM expenses ex
-       LEFT JOIN accounts a ON a.id = ex.account_id
-       ORDER BY ex.id DESC LIMIT 10`
-    ),
+    effectiveScope.audit ? computeAccountLedgerAudit(db) : Promise.resolve(null),
+    effectiveScope.catalog
+      ? db.execute(
+          `SELECT c.id, c.name, COUNT(p.id) AS product_count
+           FROM categories c
+           LEFT JOIN products p ON p.category_id = c.id
+           GROUP BY c.id
+           ORDER BY c.name ASC`
+        )
+      : Promise.resolve(emptyRes),
+    effectiveScope.catalog
+      ? db.execute(
+          `SELECT p.*, c.name AS cat_name
+           FROM products p
+           LEFT JOIN categories c ON c.id = p.category_id
+           ORDER BY p.name ASC`
+        )
+      : Promise.resolve(emptyRes),
+    effectiveScope.catalog ? getBranchStocks() : Promise.resolve({} as Record<string, Record<string, number>>),
+    effectiveScope.crm ? db.execute("SELECT * FROM customers ORDER BY name ASC") : Promise.resolve(emptyRes),
+    effectiveScope.crm
+      ? db.execute(
+          `SELECT d.id, d.customer_id, d.amount, d.note, d.created_at, c.name AS customer_name
+           FROM debts d
+           LEFT JOIN customers c ON c.id = d.customer_id
+           WHERE d.amount > 0
+           ORDER BY d.updated_at DESC, d.id DESC`
+        )
+      : Promise.resolve(emptyRes),
+    effectiveScope.crm
+      ? db.execute(
+          `SELECT d.id, d.customer_id, d.amount, d.note, d.created_at, c.name AS customer_name
+           FROM deposits d
+           LEFT JOIN customers c ON c.id = d.customer_id
+           WHERE d.amount > 0
+           ORDER BY d.updated_at DESC, d.id DESC`
+        )
+      : Promise.resolve(emptyRes),
+    effectiveScope.recentTx
+      ? db.execute(
+          `SELECT e.id, e.reference_no, e.type, e.principal_amount, e.admin_fee, c.name AS customer_name, e.note, e.created_at,
+                  da.account_name AS digital_name, ca.account_name AS cash_name
+           FROM exchange_transactions e
+           LEFT JOIN customers c ON c.id = e.customer_id
+           LEFT JOIN accounts da ON da.id = e.digital_account_id
+           LEFT JOIN accounts ca ON ca.id = e.cash_account_id
+           ORDER BY e.id DESC LIMIT 12`
+        )
+      : Promise.resolve(emptyRes),
+    effectiveScope.recentTx
+      ? db.execute(
+          `SELECT t.id, t.reference_no, t.from_account_id, t.to_account_id, t.amount, t.transfer_fee, t.total_deducted, t.note, t.created_at,
+                  fa.account_name AS from_name, ta.account_name AS to_name
+           FROM account_transfers t
+           LEFT JOIN accounts fa ON fa.id = t.from_account_id
+           LEFT JOIN accounts ta ON ta.id = t.to_account_id
+           ORDER BY t.id DESC LIMIT 12`
+        )
+      : Promise.resolve(emptyRes),
+    effectiveScope.recentTx
+      ? db.execute(
+          `SELECT ex.id, ex.date, ex.category, ex.amount, ex.description, ex.created_at, a.account_name
+           FROM expenses ex
+           LEFT JOIN accounts a ON a.id = ex.account_id
+           ORDER BY ex.id DESC LIMIT 10`
+        )
+      : Promise.resolve(emptyRes),
   ]);
 
   const accounts: SnapshotAccount[] = accRes.rows.map((r) => {
     const base = mapAccountRow(r as Record<string, unknown>, branches);
-    const ledger = ledgerMap.get(base.id)?.ledgerBalance ?? 0;
+    const ledger = ledgerMap ? (ledgerMap.get(base.id)?.ledgerBalance ?? 0) : base.balance;
     return {
       ...base,
       ledgerBalance: ledger,
-      discrepancy: base.balance - ledger,
+      discrepancy: ledgerMap ? base.balance - ledger : 0,
     };
   });
 
@@ -330,6 +400,7 @@ export async function loadFullWebsiteSnapshot(): Promise<FullWebsiteSnapshot> {
     recentExchanges,
     recentTransfers,
     recentExpenses,
+    loadedScope: effectiveScope,
   };
 }
 
@@ -539,20 +610,64 @@ export async function buildVerifiedActionPlan(
 ): Promise<ActionPlanDraft> {
   const planId = planIdOverride || `ai-plan-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
 
+  // Lazy-hydrate any DB section that wasn't preloaded by inferSnapshotScope if an action actually needs it!
+  let activeSnapshot = snapshot;
+  if (snapshot.loadedScope) {
+    const needAudit = rawActions.some((a) => a.type === "adjust_balance" || a.type === "sync_ledger");
+    const needCatalog = rawActions.some(
+      (a) =>
+        a.type === "pos_checkout" ||
+        a.type === "create_product" ||
+        a.type === "update_product" ||
+        a.type === "update_branch_stock" ||
+        a.type === "delete_product" ||
+        a.type === "create_category" ||
+        a.type === "update_category" ||
+        a.type === "delete_category"
+    );
+    const needCrm = rawActions.some(
+      (a) =>
+        a.type === "create_customer" ||
+        a.type === "create_debt" ||
+        a.type === "add_debt" ||
+        a.type === "payoff_debt" ||
+        a.type === "create_deposit" ||
+        a.type === "withdraw_deposit" ||
+        a.type === "payoff_deposit"
+    );
+    const needRecentTx = rawActions.some(
+      (a) => a.type === "void_exchange" || a.type === "void_transfer" || a.type === "void_expense"
+    );
+
+    const missingAudit = needAudit && !snapshot.loadedScope.audit;
+    const missingCatalog = needCatalog && !snapshot.loadedScope.catalog;
+    const missingCrm = needCrm && !snapshot.loadedScope.crm;
+    const missingRecentTx = needRecentTx && !snapshot.loadedScope.recentTx;
+
+    if (missingAudit || missingCatalog || missingCrm || missingRecentTx) {
+      activeSnapshot = await loadFullWebsiteSnapshot({
+        audit: snapshot.loadedScope.audit || missingAudit,
+        catalog: snapshot.loadedScope.catalog || missingCatalog,
+        crm: snapshot.loadedScope.crm || missingCrm,
+        recentTx: snapshot.loadedScope.recentTx || missingRecentTx,
+      });
+    }
+  }
+
   // Clone snapshot into mutable virtual state for sequential cumulative simulation across batch items!
-  const vAccounts: SnapshotAccount[] = snapshot.accounts.map((a) => ({ ...a }));
-  const vBranches: BranchRecord[] = snapshot.branches.map((b) => ({ ...b }));
-  const vCategories: SnapshotCategory[] = snapshot.categories.map((c) => ({ ...c }));
-  const vProducts: SnapshotProduct[] = snapshot.products.map((p) => ({
+  const vAccounts: SnapshotAccount[] = activeSnapshot.accounts.map((a) => ({ ...a }));
+  const vBranches: BranchRecord[] = activeSnapshot.branches.map((b) => ({ ...b }));
+  const vCategories: SnapshotCategory[] = activeSnapshot.categories.map((c) => ({ ...c }));
+  const vProducts: SnapshotProduct[] = activeSnapshot.products.map((p) => ({
     ...p,
     branch_stocks: { ...p.branch_stocks },
   }));
-  const vCustomers: CustomerRecord[] = snapshot.customers.map((c) => ({ ...c }));
-  const vDebts: SnapshotDebt[] = snapshot.debts.map((d) => ({ ...d }));
-  const vDeposits: SnapshotDeposit[] = snapshot.deposits.map((d) => ({ ...d }));
-  const vExchanges: SnapshotRecentExchange[] = snapshot.recentExchanges.map((e) => ({ ...e }));
-  const vTransfers: SnapshotRecentTransfer[] = (snapshot.recentTransfers || []).map((t) => ({ ...t }));
-  const vExpenses: SnapshotRecentExpense[] = snapshot.recentExpenses.map((e) => ({ ...e }));
+  const vCustomers: CustomerRecord[] = activeSnapshot.customers.map((c) => ({ ...c }));
+  const vDebts: SnapshotDebt[] = activeSnapshot.debts.map((d) => ({ ...d }));
+  const vDeposits: SnapshotDeposit[] = activeSnapshot.deposits.map((d) => ({ ...d }));
+  const vExchanges: SnapshotRecentExchange[] = activeSnapshot.recentExchanges.map((e) => ({ ...e }));
+  const vTransfers: SnapshotRecentTransfer[] = (activeSnapshot.recentTransfers || []).map((t) => ({ ...t }));
+  const vExpenses: SnapshotRecentExpense[] = activeSnapshot.recentExpenses.map((e) => ({ ...e }));
 
   let tempIdSeq = -1000;
   const items: ActionPlanItem[] = [];

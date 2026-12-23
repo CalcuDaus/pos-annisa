@@ -41,6 +41,44 @@ interface StoredTrainingBundle {
   templateActions?: Array<Record<string, unknown>>;
 }
 
+interface CachedTrainingRow {
+  raw_text: string;
+  normalized_text: string;
+  pattern_template: string;
+  actions_json: string;
+}
+
+const TRAINING_CACHE_TTL_MS = 60_000;
+let cachedTrainingRows: { rows: CachedTrainingRow[]; expiresAt: number } | null = null;
+
+function invalidateTrainingCache() {
+  cachedTrainingRows = null;
+}
+
+async function loadVerifiedTrainingRows(): Promise<CachedTrainingRow[]> {
+  const now = Date.now();
+  if (cachedTrainingRows && cachedTrainingRows.expiresAt > now) {
+    return cachedTrainingRows.rows;
+  }
+  const db = await getDb();
+  const res = await db.execute({
+    sql: `SELECT raw_text, normalized_text, pattern_template, actions_json
+          FROM ai_training_examples
+          WHERE verified = 1 AND voided = 0
+          ORDER BY hit_count DESC, updated_at DESC
+          LIMIT 80`,
+    args: [],
+  });
+  const rows: CachedTrainingRow[] = res.rows.map((r) => ({
+    raw_text: toStr(r.raw_text),
+    normalized_text: toStr(r.normalized_text),
+    pattern_template: toStr(r.pattern_template),
+    actions_json: toStr(r.actions_json),
+  }));
+  cachedTrainingRows = { rows, expiresAt: now + TRAINING_CACHE_TTL_MS };
+  return rows;
+}
+
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -242,6 +280,7 @@ export async function recordVerifiedTrainingExample(params: {
 
   try {
     const db = await getDb();
+    invalidateTrainingCache();
     const sig = extractPatternSignature(cleanRaw, params.accounts);
     const templateActions = templatizeActions(params.actions, sig);
     const bundle: StoredTrainingBundle = {
@@ -301,6 +340,7 @@ export async function markTrainingExampleVoided(params: {
   if (!isDbConfigured()) return;
   try {
     const db = await getDb();
+    invalidateTrainingCache();
     const now = new Date().toISOString();
     if (params.sourceMessageId) {
       await db.execute({
@@ -357,34 +397,26 @@ export async function getFewShotTrainingExamples(
 ): Promise<Array<{ input: string; actions: RawAiAction[] }>> {
   if (!isDbConfigured()) return [];
   try {
-    const db = await getDb();
-    const res = await db.execute({
-      sql: `SELECT raw_text, normalized_text, pattern_template, actions_json
-            FROM ai_training_examples
-            WHERE verified = 1 AND voided = 0
-            ORDER BY hit_count DESC, updated_at DESC
-            LIMIT 80`,
-      args: [],
-    });
-    if (res.rows.length === 0) return [];
+    const rows = await loadVerifiedTrainingRows();
+    if (rows.length === 0) return [];
 
     const sig = extractPatternSignature(rawText, accounts);
-    const scored = res.rows
+    const scored = rows
       .map((r) => {
-        const pat = toStr(r.pattern_template);
-        const norm = toStr(r.normalized_text);
+        const pat = r.pattern_template;
+        const norm = r.normalized_text;
         const score = Math.max(
           tokenSimilarity(sig.patternTemplate, pat),
           tokenSimilarity(sig.normalizedText, norm)
         );
         let actions: RawAiAction[] = [];
         try {
-          const parsed = JSON.parse(toStr(r.actions_json)) as StoredTrainingBundle;
+          const parsed = JSON.parse(r.actions_json) as StoredTrainingBundle;
           actions = Array.isArray(parsed.actions) ? parsed.actions : [];
         } catch {
           actions = [];
         }
-        return { input: toStr(r.raw_text), actions, score };
+        return { input: r.raw_text, actions, score };
       })
       .filter((x) => x.actions.length > 0);
 

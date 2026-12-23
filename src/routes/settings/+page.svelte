@@ -181,7 +181,7 @@
       aiModel = "pos-annisa-nlp-v2";
       aiBaseUrl = "";
     } else if (nextProvider === "gemini") {
-      aiModel = "gemini-3-flash-preview";
+      aiModel = "gemini-3.1-flash-lite";
       aiBaseUrl = "";
     } else if (nextProvider === "groq") {
       aiModel = "llama-3.3-70b-versatile";
@@ -647,11 +647,9 @@
                 <label for="ai-model" class="form-label">Nama Model</label>
                 {#if aiProvider === "gemini"}
                   <select id="ai-model" bind:value={aiModel} class="select font-mono">
-                    <option value="gemini-3-flash-preview">gemini-3-flash-preview (Rekomendasi • Paling Cerdas & Cepat)</option>
-                    <option value="gemini-3.8-flash">gemini-3.8-flash (Gemini 3.8 Flash • Terbaru)</option>
-                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Super Stabil & Ringan)</option>
-                    <option value="gemini-3.5-flash">gemini-3.5-flash (Gemini 3.5 Flash)</option>
-                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Gemini 3.5 Flash-Lite)</option>
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Rekomendasi • Tercepat & Stabil)</option>
+                    <option value="gemini-3-flash-preview">gemini-3-flash-preview (Cerdas & Cepat • Minimal Thinking)</option>
+                    <option value="gemini-3.1-flash-lite-preview">gemini-3.1-flash-lite-preview (Cadangan Cepat)</option>
                     <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Butuh Cloud Billing AI Studio)</option>
                   </select>
                   <span class="help-text">

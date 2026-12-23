@@ -1,7 +1,6 @@
 import { Elysia, t } from "elysia";
 import { getDb, isDbConfigured, toNum, toStr, toNullableStr, formatDbError } from "../../config/db";
 import { isCashAccountName } from "../../config/accounting";
-import { getSession } from "../auth/sessions";
 import { getBranches } from "../branches";
 import {
   ensureCashAccountForBranch,
@@ -15,7 +14,13 @@ import { executeExpenseTransaction, voidExpenseTransaction } from "../expenses";
 import { parseBuiltinMultiActions, parseIndonesianPosIntent } from "./parser";
 import { getAiRuntimeConfig, planWithExternalLlm, saveAiRuntimeConfig, testExternalLlmConnection } from "./llm";
 import { buildDraftFromParsedIntent, buildVerifiedTransactionDraft } from "./drafts";
-import { buildVerifiedActionPlan, executeActionPlan, loadFullWebsiteSnapshot, sanitizeAiCancelText } from "./actions";
+import {
+  buildVerifiedActionPlan,
+  executeActionPlan,
+  inferSnapshotScope,
+  loadFullWebsiteSnapshot,
+  sanitizeAiCancelText,
+} from "./actions";
 import { generateFinancialReport } from "./reports";
 import {
   exportTrainingDatasetJsonl,
@@ -54,16 +59,29 @@ async function resolveRequestUser(headers: Record<string, string | undefined>): 
   const token = authHeader.slice(7).trim();
   if (!token) return null;
 
-  const session = await getSession(token);
-  if (!session) return null;
-
   const db = await getDb();
+  const now = Date.now();
   const res = await db.execute({
-    sql: "SELECT id, name, email, username, role, branch_id, avatar_url, created_at, updated_at FROM users WHERE id = ? LIMIT 1",
-    args: [session.userId],
+    sql: `SELECT s.expires_at, s.last_active_at,
+                 u.id, u.name, u.email, u.username, u.role, u.branch_id, u.avatar_url, u.created_at, u.updated_at
+          FROM sessions s
+          INNER JOIN users u ON u.id = s.user_id
+          WHERE s.token = ?
+          LIMIT 1`,
+    args: [token],
   });
   const row = res.rows[0];
   if (!row) return null;
+
+  if (now > toNum(row.expires_at)) {
+    void db.execute({ sql: "DELETE FROM sessions WHERE token = ?", args: [token] }).catch(() => {});
+    return null;
+  }
+
+  // Non-blocking activity timestamp touch (at most every 5 mins)
+  if (now - toNum(row.last_active_at) > 5 * 60 * 1000) {
+    void db.execute({ sql: "UPDATE sessions SET last_active_at = ? WHERE token = ?", args: [now, token] }).catch(() => {});
+  }
 
   return {
     id: toStr(row.id),
@@ -534,22 +552,10 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           return { success: false, error: { code: "CONFIG_ERROR", message: "Database belum terkonfigurasi" } };
         }
 
-        const user = await resolveRequestUser(headers);
-        const sessionId = (body.sessionId || (user ? `user-${user.id}` : "guest-session")).trim();
         const messageText = (body.message || "").trim();
         if (!messageText) {
           return { success: false, error: { code: "VALIDATION_ERROR", message: "Pesan tidak boleh kosong" } };
         }
-
-        // Enforce branch scope for non-owner roles
-        const requestedBranch = body.branchId || "all";
-        const effectiveBranchId = user && user.role !== "owner" ? user.branch_id : requestedBranch;
-
-        const [config, fullSnapshot] = await Promise.all([
-          getAiRuntimeConfig(),
-          loadFullWebsiteSnapshot(),
-        ]);
-        const { accounts, branches } = fullSnapshot;
 
         const pendingSlot = body.pendingSlot || null;
         const legacyPendingIntent =
@@ -557,13 +563,40 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             ? (pendingSlot as ParsedIntentResult)
             : null;
 
+        const preSessionId = (body.sessionId || "").trim();
+        const snapshotScope = inferSnapshotScope(messageText, pendingSlot);
+        const db = await getDb();
+
+        // Single parallel batch: auth + cached AI config + smart-scoped DB snapshot + recent 6 chat turns!
+        const [user, config, fullSnapshot, preHistRes] = await Promise.all([
+          resolveRequestUser(headers),
+          getAiRuntimeConfig(),
+          loadFullWebsiteSnapshot(snapshotScope),
+          preSessionId
+            ? db.execute({
+                sql: `SELECT role, content FROM ai_chat_messages
+                      WHERE session_id = ?
+                      ORDER BY id DESC LIMIT 6`,
+                args: [preSessionId],
+              })
+            : Promise.resolve(null),
+        ]);
+
+        const sessionId = (preSessionId || (user ? `user-${user.id}` : "guest-session")).trim();
+        const { accounts, branches } = fullSnapshot;
+
+        // Enforce branch scope for non-owner roles
+        const requestedBranch = body.branchId || "all";
+        const effectiveBranchId = user && user.role !== "owner" ? user.branch_id : requestedBranch;
+
         // Persist user message (unless it's an internal quick-action directive, show friendly label)
         const displayUserMsg =
           messageText === "__use_fee_as_principal__"
             ? "Maksud saya nominal beli Rp " + Number(legacyPendingIntent?.adminFee || 10000).toLocaleString("id-ID") + " (+ admin otomatis)"
             : messageText;
 
-        const userMsgRow = await persistChatMessage({
+        // Fire user message persist concurrently (do NOT block the LLM call waiting for this INSERT!)
+        const userMsgPromise = persistChatMessage({
           sessionId,
           userId: user?.id ?? null,
           branchId: effectiveBranchId,
@@ -580,18 +613,16 @@ export const aiModule = new Elysia({ prefix: "/ai" })
         // stocks, categories, customers, debts, deposits, branches, reports, & smart clarification!
         // =====================================================================
         if (config.provider !== "builtin" && config.hasApiKey && messageText !== "__use_fee_as_principal__") {
-          const db = await getDb();
-          const [recentHistRes, todayRpt, fewShotExamples] = await Promise.all([
-            db.execute({
-              sql: `SELECT role, content FROM ai_chat_messages
-                    WHERE session_id = ? AND id < ?
-                    ORDER BY id DESC LIMIT 10`,
-              args: [sessionId, userMsgRow.id],
-            }),
-            generateFinancialReport({ reportType: "summary", period: "today", branchId: effectiveBranchId }).catch(
-              () => null
-            ),
-            getFewShotTrainingExamples(messageText, accounts, 4).catch(() => []),
+          const [recentHistRes, fewShotExamples] = await Promise.all([
+            preHistRes
+              ? Promise.resolve(preHistRes)
+              : db.execute({
+                  sql: `SELECT role, content FROM ai_chat_messages
+                        WHERE session_id = ?
+                        ORDER BY id DESC LIMIT 6`,
+                  args: [sessionId],
+                }),
+            getFewShotTrainingExamples(messageText, accounts, 3).catch(() => []),
           ]);
 
           const recentHistory = recentHistRes.rows
@@ -610,6 +641,15 @@ export const aiModule = new Elysia({ prefix: "/ai" })
           );
           const liveTotalBalance = scopedActiveAccounts.reduce((s, a) => s + a.balance, 0);
 
+          let auditSummaryText: string | undefined;
+          if (snapshotScope.audit) {
+            const mismatched = scopedActiveAccounts.filter((a) => Math.abs(a.discrepancy) > 0.01);
+            auditSummaryText =
+              mismatched.length === 0
+                ? "Selisih Rp 0 (Seimbang)"
+                : `${mismatched.length} rekening berselisih historis`;
+          }
+
           const llmRes = await planWithExternalLlm(
             messageText,
             accounts,
@@ -622,9 +662,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
               activeBranchId: effectiveBranchId,
               activeBranchLabel: activeBranchObj ? activeBranchObj.name : "Semua Cabang (Konsolidasi)",
               totalBalance: liveTotalBalance,
-              todayProfit: todayRpt?.kpis.find((k) => k.label === "Laba Bersih")?.value,
-              todayExpenses: todayRpt?.kpis.find((k) => k.label === "Total Pengeluaran")?.value,
-              auditSummaryText: todayRpt?.auditStatus?.message,
+              auditSummaryText,
               snapshot: fullSnapshot,
               recentHistory,
               fewShotExamples,
@@ -633,6 +671,7 @@ export const aiModule = new Elysia({ prefix: "/ai" })
 
           if (llmRes.decision) {
             const dec = llmRes.decision;
+            const userMsgRow = await userMsgPromise;
 
             // 1A. ACTION PLAN (1 to 25 actions across the ENTIRE website!)
             if (dec.mode === "action_plan" && dec.actions && dec.actions.length > 0) {
@@ -797,6 +836,8 @@ export const aiModule = new Elysia({ prefix: "/ai" })
             llmError = llmRes.error;
           }
         }
+
+        const userMsgRow = await userMsgPromise;
 
         // =====================================================================
         // PATH 2: SELF-LEARNING LOCAL AI FALLBACK (Offline / API-Down Safe!)

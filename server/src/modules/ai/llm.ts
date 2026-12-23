@@ -19,17 +19,17 @@ const AI_SETTING_KEYS = [
   "ai_auto_confirm",
 ] as const;
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite";
 const GEMINI_FALLBACK_MODELS = [
-  "gemini-3-flash-preview",
-  "gemini-3.8-flash",
   "gemini-3.1-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-3.5-flash-lite",
+  "gemini-3-flash-preview",
   "gemini-3.1-flash-lite-preview",
-  "gemini-flash-latest",
   "gemini-flash-lite-latest",
+  "gemini-flash-latest",
 ];
+
+const AI_CONFIG_CACHE_TTL_MS = 30_000;
+let cachedAiConfig: { value: AiRuntimeConfig; expiresAt: number } | null = null;
 
 // Models Google deprecated for new API keys (HTTP 404)
 const DEPRECATED_GEMINI_MODELS = new Set([
@@ -117,7 +117,12 @@ export interface LlmAgentCallResult {
   modelUsed?: string;
 }
 
-export async function getAiRuntimeConfig(): Promise<AiRuntimeConfig> {
+export async function getAiRuntimeConfig(bypassCache = false): Promise<AiRuntimeConfig> {
+  const now = Date.now();
+  if (!bypassCache && cachedAiConfig && cachedAiConfig.expiresAt > now) {
+    return cachedAiConfig.value;
+  }
+
   const map = new Map<string, string>();
   if (isDbConfigured()) {
     try {
@@ -181,7 +186,7 @@ export async function getAiRuntimeConfig(): Promise<AiRuntimeConfig> {
     resolvedModel = DEFAULT_GEMINI_MODEL;
   }
 
-  return {
+  const resolved: AiRuntimeConfig = {
     provider,
     model: resolvedModel,
     baseUrl: (map.get("ai_base_url") || process.env.AI_BASE_URL || defaultBaseUrl).trim(),
@@ -189,6 +194,8 @@ export async function getAiRuntimeConfig(): Promise<AiRuntimeConfig> {
     hasApiKey: Boolean(apiKey),
     autoConfirm: map.get("ai_auto_confirm") === "true",
   };
+  cachedAiConfig = { value: resolved, expiresAt: now + AI_CONFIG_CACHE_TTL_MS };
+  return resolved;
 }
 
 export async function saveAiRuntimeConfig(update: {
@@ -230,7 +237,8 @@ export async function saveAiRuntimeConfig(update: {
     });
   }
 
-  return getAiRuntimeConfig();
+  cachedAiConfig = null;
+  return getAiRuntimeConfig(true);
 }
 
 function buildCompactContextBlock(
@@ -289,40 +297,24 @@ function buildCompactContextBlock(
     ? snap.recentExpenses.slice(0, 6).map((e) => `- id:${e.id} ${e.date} ${e.category} Rp${Math.round(e.amount).toLocaleString("id-ID")} "${(e.description || "").slice(0, 40)}" waktu:${e.created_at}${e.is_voided ? " [VOIDED]" : ""}`)
     : [];
 
-  return `KONTEKS LIVE DATABASE POS-ANNISA:
+  const sections: string[] = [
+    `KONTEKS LIVE DATABASE POS-ANNISA:
 - User: ${ctx?.userName || "Pengguna"} | Role: ${(ctx?.userRole || "kasir").toUpperCase()} | Filter Cabang: ${ctx?.activeBranchLabel || "Semua Cabang"} (${ctx?.activeBranchId || "all"})
-- Total Saldo Aktif: Rp ${Math.round(ctx?.totalBalance ?? 0).toLocaleString("id-ID")}${ctx?.todayProfit !== undefined ? ` | Laba Hari Ini: Rp ${Math.round(ctx.todayProfit).toLocaleString("id-ID")}` : ""}${ctx?.todayExpenses !== undefined ? ` | Pengeluaran Hari Ini: Rp ${Math.round(ctx.todayExpenses).toLocaleString("id-ID")}` : ""}
-${ctx?.auditSummaryText ? `- Audit Buku Besar: ${ctx.auditSummaryText}` : ""}
+- Total Saldo Aktif: Rp ${Math.round(ctx?.totalBalance ?? 0).toLocaleString("id-ID")}${ctx?.todayProfit !== undefined ? ` | Laba Hari Ini: Rp ${Math.round(ctx.todayProfit).toLocaleString("id-ID")}` : ""}${ctx?.todayExpenses !== undefined ? ` | Pengeluaran Hari Ini: Rp ${Math.round(ctx.todayExpenses).toLocaleString("id-ID")}` : ""}${ctx?.auditSummaryText ? `\n- Audit Buku Besar: ${ctx.auditSummaryText}` : ""}`,
+    `[REKENING & SALDO LIVE]\n${accLines.join("\n") || "- (kosong)"}`,
+    `[CABANG]\n${brLines.join("\n") || "- cabang-1"}`,
+  ];
 
-[REKENING & SALDO LIVE]
-${accLines.join("\n") || "- (kosong)"}
+  if (catLines.length > 0) sections.push(`[KATEGORI]\n${catLines.join("\n")}`);
+  if (prodLines.length > 0) sections.push(`[PRODUK (${snap?.products?.length ?? 0} total)]\n${prodLines.join("\n")}`);
+  if (custLines.length > 0) sections.push(`[PELANGGAN (${snap?.customers?.length ?? 0} total)]\n${custLines.join("\n")}`);
+  if (debtLines.length > 0) sections.push(`[HUTANG AKTIF]\n${debtLines.join("\n")}`);
+  if (depLines.length > 0) sections.push(`[TITIPAN UANG AKTIF]\n${depLines.join("\n")}`);
+  if (exLines.length > 0) sections.push(`[TRANSAKSI TUKAR SALDO TERAKHIR]\n${exLines.join("\n")}`);
+  if (tfLines.length > 0) sections.push(`[TRANSFER ANTAR KAS TERAKHIR]\n${tfLines.join("\n")}`);
+  if (expLines.length > 0) sections.push(`[PENGELUARAN TERAKHIR]\n${expLines.join("\n")}`);
 
-[CABANG]
-${brLines.join("\n") || "- cabang-1"}
-
-[KATEGORI]
-${catLines.join("\n") || "- (belum ada kategori)"}
-
-[PRODUK (${snap?.products?.length ?? 0} total)]
-${prodLines.join("\n") || "- (belum ada produk)"}
-
-[PELANGGAN (${snap?.customers?.length ?? 0} total)]
-${custLines.join("\n") || "- (belum ada pelanggan)"}
-
-[HUTANG AKTIF]
-${debtLines.join("\n") || "- (tidak ada hutang aktif)"}
-
-[TITIPAN UANG AKTIF]
-${depLines.join("\n") || "- (tidak ada titipan aktif)"}
-
-[TRANSAKSI TUKAR SALDO TERAKHIR]
-${exLines.join("\n") || "- (belum ada)"}
-
-[TRANSFER ANTAR KAS TERAKHIR]
-${tfLines.join("\n") || "- (belum ada)"}
-
-[PENGELUARAN TERAKHIR]
-${expLines.join("\n") || "- (belum ada)"}`;
+  return sections.join("\n\n");
 }
 
 function buildAgentSystemPrompt(
@@ -556,8 +548,8 @@ function buildGeminiContents(
 ): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
   const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
 
-  for (const h of (recentHistory || []).slice(-10)) {
-    const text = (h.content || "").trim().slice(0, 600);
+  for (const h of (recentHistory || []).slice(-6)) {
+    const text = (h.content || "").trim().slice(0, 300);
     if (!text) continue;
     const role: "user" | "model" = h.role === "user" ? "user" : "model";
     if (contents.length > 0 && contents[contents.length - 1].role === role) {
@@ -586,9 +578,21 @@ async function callGeminiOnce(
   model: string,
   systemPrompt: string,
   contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  skipThinkingConfig = false
 ): Promise<{ ok: boolean; status: number; rawOutput?: string; errorMessage?: string }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.1,
+    maxOutputTokens: 2048,
+    responseMimeType: "application/json",
+  };
+  // Gemini 3 models default to high dynamic thinking (3-9s extra latency!).
+  // Setting thinkingLevel: "minimal" makes structured JSON action extraction 4x-8x faster!
+  if (!skipThinkingConfig && /^gemini-3/i.test(model)) {
+    generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+  }
+
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -596,11 +600,7 @@ async function callGeminiOnce(
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents,
-      generationConfig: {
-        temperature: 0.15,
-        maxOutputTokens: 4096,
-        responseMimeType: "application/json",
-      },
+      generationConfig,
     }),
   });
 
@@ -611,6 +611,10 @@ async function callGeminiOnce(
       if (errJson?.error?.message) errMsg = errJson.error.message;
     } catch {
       // ignore body parse failure
+    }
+    // Graceful safety: if a specific endpoint rejects thinkingConfig with HTTP 400, immediately retry without it
+    if (res.status === 400 && !skipThinkingConfig && /thinking/i.test(errMsg)) {
+      return callGeminiOnce(apiKey, model, systemPrompt, contents, signal, true);
     }
     return { ok: false, status: res.status, errorMessage: errMsg };
   }
@@ -657,7 +661,7 @@ export async function planWithExternalLlm(
         if (remainingMs < 3000) break;
 
         usedModel = modelName;
-        const perModelTimeout = Math.min(9500, remainingMs);
+        const perModelTimeout = Math.min(6500, remainingMs);
         const attemptCtrl = new AbortController();
         const attemptTimer = setTimeout(() => attemptCtrl.abort(), perModelTimeout);
 

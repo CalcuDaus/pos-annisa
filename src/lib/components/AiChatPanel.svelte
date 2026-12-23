@@ -250,7 +250,7 @@
         ) {
           ui.notifyDataChanged();
           onDataMutated?.();
-          await loadStatus();
+          void loadStatus();
         }
       } else {
         messages = [
