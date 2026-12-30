@@ -3075,8 +3075,8 @@ export async function executeActionPlan(
                 : "Tunai";
 
           const saleIns = await tx.execute({
-            sql: "INSERT INTO sales (invoice, customer_id, account_id, total, payment, change, payment_method, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            args: [invoice, p.customerId ? Number(p.customerId) : null, accId, totalAmount, paymentVal, change, dbPaymentMethod, now],
+            sql: "INSERT INTO sales (invoice, user_id, customer_id, account_id, total, payment, change, payment_method, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            args: [invoice, user?.id ?? null, p.customerId ? Number(p.customerId) : null, accId, totalAmount, paymentVal, change, dbPaymentMethod, now],
           });
           const saleId = Number(saleIns.lastInsertRowid);
 
@@ -3099,8 +3099,10 @@ export async function executeActionPlan(
             }
           }
 
-          const accRes = await tx.execute({ sql: "SELECT id, account_name, balance FROM accounts WHERE id = ? LIMIT 1", args: [accId] });
+          const accRes = await tx.execute({ sql: "SELECT id, account_name, balance, branch_id FROM accounts WHERE id = ? LIMIT 1", args: [accId] });
           const accBefore = toNum(accRes.rows[0]?.balance);
+          const accBranch = toStr(accRes.rows[0]?.branch_id, "all");
+          const saleBranchId = accBranch !== "all" ? accBranch : targetBranch;
           const accAfter = accBefore + totalAmount;
           await tx.execute({ sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?", args: [accAfter, now, accId] });
           await tx.execute({
@@ -3110,8 +3112,8 @@ export async function executeActionPlan(
 
           if (totalProfit > 0) {
             await tx.execute({
-              sql: "INSERT INTO incomes (date, amount, source_type, source_id, description, created_at) VALUES (?, ?, 'retail_sale', ?, ?, ?)",
-              args: [getWibDateString(), totalProfit, saleId, `Laba kotor penjualan ${invoice}`, now],
+              sql: "INSERT INTO incomes (date, amount, source_type, source_id, description, branch_id, created_at) VALUES (?, ?, 'retail_sale', ?, ?, ?, ?)",
+              args: [getWibDateString(), totalProfit, saleId, `Laba kotor penjualan ${invoice}`, saleBranchId, now],
             });
           }
 

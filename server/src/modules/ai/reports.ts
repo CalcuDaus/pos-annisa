@@ -86,7 +86,7 @@ export async function generateFinancialReport(params: {
       args: [range.startIso, range.endIso],
     }),
     db.execute({
-      sql: "SELECT id, date, amount, source_type, description, created_at FROM incomes WHERE created_at >= ? AND created_at <= ? ORDER BY created_at DESC",
+      sql: "SELECT id, date, amount, source_type, source_id, branch_id, description, created_at FROM incomes WHERE created_at >= ? AND created_at <= ? ORDER BY created_at DESC",
       args: [range.startIso, range.endIso],
     }),
     db.execute({
@@ -218,15 +218,43 @@ export async function generateFinancialReport(params: {
   const exchangeVolume = activeExchanges.reduce((s, x) => s + x.principal, 0);
   const exchangeProfit = activeExchanges.reduce((s, x) => s + x.fee, 0);
 
-  const retailProfit = incomesRes.rows
-    .filter((i) => toStr(i.source_type) === "retail_sale")
-    .reduce((s, i) => s + toNum(i.amount), 0);
-  const otherIncomes = incomesRes.rows.filter(
-    (i) => toStr(i.source_type) !== "exchange_admin" && toStr(i.source_type) !== "retail_sale"
+  const saleBranchMap = new Map<number, string>();
+  for (const s of salesRes.rows) {
+    saleBranchMap.set(toNum(s.id), accountBranchMap.get(toNum(s.account_id)) || "all");
+  }
+
+  const validIncomes = incomesRes.rows
+    .filter((i) => !isVoidedNote(toNullableStr(i.description)))
+    .map((i) => {
+      const sourceType = toStr(i.source_type);
+      const rawBranch = toStr(i.branch_id, "all");
+      const resolvedBranch =
+        sourceType === "retail_sale" && rawBranch === "all"
+          ? saleBranchMap.get(toNum(i.source_id)) || "all"
+          : rawBranch;
+      return {
+        amount: toNum(i.amount),
+        source_type: sourceType,
+        branch_id: resolvedBranch,
+      };
+    })
+    .filter((i) => {
+      if (i.source_type === "retail_sale" && branchId !== "all") {
+        return i.branch_id === branchId;
+      }
+      return matchesBranch(i.branch_id);
+    });
+
+  const retailProfit = validIncomes
+    .filter((i) => i.source_type === "retail_sale")
+    .reduce((s, i) => s + i.amount, 0);
+  const otherIncomes = validIncomes.filter(
+    (i) => i.source_type !== "exchange_admin" && i.source_type !== "retail_sale"
   );
-  const otherIncomeTotal = otherIncomes.reduce((s, i) => s + toNum(i.amount), 0);
+  const otherIncomeTotal = otherIncomes.reduce((s, i) => s + i.amount, 0);
 
   const validExpenses = expensesRes.rows
+    .filter((e) => !isVoidedNote(toNullableStr(e.description)))
     .map((e) => ({
       id: toNum(e.id),
       date: toStr(e.date),

@@ -105,7 +105,7 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
         db.execute("SELECT id, account_name, balance, image_url, branch_id FROM accounts WHERE is_active = 1"),
         db.execute("SELECT amount FROM deposits"),
         db.execute({
-          sql: "SELECT total, account_id, created_at FROM sales WHERE created_at >= ? AND created_at <= ?",
+          sql: "SELECT id, total, account_id, created_at FROM sales WHERE created_at >= ? AND created_at <= ?",
           args: [range.startIso, range.endIso],
         }),
         db.execute({
@@ -113,7 +113,7 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
-          sql: "SELECT amount, source_type, branch_id, description, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
+          sql: "SELECT amount, source_type, source_id, branch_id, description, created_at, date FROM incomes WHERE created_at >= ? AND created_at <= ?",
           args: [exchangeFetchStartIso, range.endIso],
         }),
         db.execute({
@@ -145,12 +145,18 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
       const totalDeposits = depositsRes.rows.reduce((sum, d) => sum + toNum(d.amount), 0);
 
       // Filter sales by branch
-      const allSales = salesRes.rows.map((s) => ({
-        total: toNum(s.total),
-        account_id: toNum(s.account_id),
-        branch_id: accountBranchMap.get(toNum(s.account_id)) || "all",
-        created_at: toStr(s.created_at),
-      }));
+      const saleBranchMap = new Map<number, string>();
+      const allSales = salesRes.rows.map((s) => {
+        const sBranch = accountBranchMap.get(toNum(s.account_id)) || "all";
+        saleBranchMap.set(toNum(s.id), sBranch);
+        return {
+          id: toNum(s.id),
+          total: toNum(s.total),
+          account_id: toNum(s.account_id),
+          branch_id: sBranch,
+          created_at: toStr(s.created_at),
+        };
+      });
       const validSales = allSales.filter((s) => matchesBranch(s.branch_id, branchId));
 
       // Filter active (non-voided) exchanges by branch
@@ -179,16 +185,30 @@ export const dashboardModule = new Elysia({ prefix: "/dashboard" })
           matchesBranch(e.branch_id, branchId)
       );
 
-      // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale, and exclude voided!)
+      // Filter incomes cleanly (avoid double-counting exchange_admin & retail_sale, exclude voided,
+      // and strictly attribute retail_sale POS profit per branch!)
       const allFetchedIncomes = incomesRes.rows
         .filter((r) => !isVoidedNote(toNullableStr(r.description)))
-        .map((r) => ({
-          amount: toNum(r.amount),
-          source_type: toStr(r.source_type),
-          branch_id: toStr(r.branch_id, "all"),
-          created_at: toStr(r.created_at),
-        }))
-        .filter((i) => matchesBranch(i.branch_id, branchId));
+        .map((r) => {
+          const sourceType = toStr(r.source_type);
+          const rawBranch = toStr(r.branch_id, "all");
+          const resolvedBranch =
+            sourceType === "retail_sale" && rawBranch === "all"
+              ? saleBranchMap.get(toNum(r.source_id)) || "all"
+              : rawBranch;
+          return {
+            amount: toNum(r.amount),
+            source_type: sourceType,
+            branch_id: resolvedBranch,
+            created_at: toStr(r.created_at),
+          };
+        })
+        .filter((i) => {
+          if (i.source_type === "retail_sale" && branchId !== "all") {
+            return i.branch_id === branchId;
+          }
+          return matchesBranch(i.branch_id, branchId);
+        });
 
       const allIncomes = allFetchedIncomes.filter(
         (i) => i.created_at >= range.startIso && i.created_at <= range.endIso

@@ -525,7 +525,7 @@ async function computeFullPeriodHistorySummary(options: {
     db.execute("SELECT id, branch_id FROM accounts"),
     includeSales
       ? db.execute({
-          sql: `SELECT total, account_id FROM sales ${timeWhere}`,
+          sql: `SELECT id, total, account_id FROM sales ${timeWhere}`,
           args: timeArgs,
         })
       : Promise.resolve({ rows: [] }),
@@ -537,7 +537,7 @@ async function computeFullPeriodHistorySummary(options: {
       : Promise.resolve({ rows: [] }),
     includeSales || includePpob || type === "all"
       ? db.execute({
-          sql: `SELECT amount, source_type, branch_id, description FROM incomes ${timeWhere}`,
+          sql: `SELECT amount, source_type, source_id, branch_id, description FROM incomes ${timeWhere}`,
           args: timeArgs,
         })
       : Promise.resolve({ rows: [] }),
@@ -562,8 +562,10 @@ async function computeFullPeriodHistorySummary(options: {
 
   let salesCount = 0;
   let salesTotal = 0;
+  const saleBranchMap = new Map<number, string>();
   for (const r of salesRes.rows) {
     const accBranch = r.account_id ? accountBranchMap.get(toNum(r.account_id)) || "all" : "all";
+    saleBranchMap.set(toNum(r.id), accBranch);
     if (!matchesBranch(accBranch, branchId)) continue;
     salesCount += 1;
     salesTotal += toNum(r.total);
@@ -589,16 +591,22 @@ async function computeFullPeriodHistorySummary(options: {
   let otherIncomeTotal = 0;
   for (const r of incomesRes.rows) {
     if (isVoidedNote(toNullableStr(r.description))) continue;
-    const incBranch = toStr(r.branch_id, "all");
-    if (!matchesBranch(incBranch, branchId)) continue;
     const src = toStr(r.source_type);
+    const rawIncBranch = toStr(r.branch_id, "all");
     const amt = toNum(r.amount);
+
     if (src === "retail_sale" && includeSales) {
+      // Strictly attribute POS profit per store (never bleed another store's POS profit!)
+      const saleBranch = saleBranchMap.get(toNum(r.source_id)) || "all";
+      const resolvedBranch = rawIncBranch !== "all" ? rawIncBranch : saleBranch;
+      if (branchId && branchId !== "all" && resolvedBranch !== branchId) continue;
       salesProfitTotal += amt;
     } else if (src === "ppob_profit" && includePpob) {
+      if (!matchesBranch(rawIncBranch, branchId)) continue;
       ppobCount += 1;
       ppobProfitTotal += amt;
     } else if (src !== "exchange_admin" && src !== "retail_sale" && src !== "ppob_profit" && type === "all") {
+      if (!matchesBranch(rawIncBranch, branchId)) continue;
       otherIncomeTotal += amt;
     }
   }
@@ -919,10 +927,15 @@ export const posModule = new Elysia({ prefix: "/pos" })
         }
 
         const accRes = await tx.execute({
-          sql: "SELECT id, balance FROM accounts WHERE id = ? LIMIT 1",
+          sql: "SELECT id, balance, branch_id FROM accounts WHERE id = ? LIMIT 1",
           args: [Number(accountId)],
         });
+        let saleBranchId = branchId && branchId !== "all" ? branchId : "all";
         if (accRes.rows[0]) {
+          const accBranch = toStr(accRes.rows[0].branch_id, "all");
+          if (accBranch !== "all") {
+            saleBranchId = accBranch;
+          }
           const newBal = toNum(accRes.rows[0].balance) + totalAmount;
           await tx.execute({
             sql: "UPDATE accounts SET balance = ?, updated_at = ? WHERE id = ?",
@@ -938,8 +951,8 @@ export const posModule = new Elysia({ prefix: "/pos" })
 
         if (totalProfit > 0) {
           await tx.execute({
-            sql: "INSERT INTO incomes (date, amount, source_type, source_id, description) VALUES (?, ?, 'retail_sale', ?, ?)",
-            args: [now.split("T")[0], totalProfit, saleId, `Laba kotor penjualan ${invoice}`],
+            sql: "INSERT INTO incomes (date, amount, source_type, source_id, description, branch_id) VALUES (?, ?, 'retail_sale', ?, ?, ?)",
+            args: [now.split("T")[0], totalProfit, saleId, `Laba kotor penjualan ${invoice}`, saleBranchId],
           });
         }
 
